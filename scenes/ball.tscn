@@ -1,7 +1,7 @@
-[gd_scene load_steps=10 format=3 uid="uid://dq80343ymvohw"]
+[gd_scene format=3 uid="uid://dq80343ymvohw"]
 
-[ext_resource type="Shader" path="res://assets/circle.gdshader" id="1_t61ry"]
-[ext_resource type="Script" path="res://scripts/Ball.cs" id="1_ub8f3"]
+[ext_resource type="Shader" uid="uid://bdpu0pmlfkhpd" path="res://assets/circle.gdshader" id="1_t61ry"]
+[ext_resource type="Script" uid="uid://ckaumvmlwx3m7" path="res://scripts/Ball.cs" id="1_ub8f3"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_n1buk"]
 friction = 0.0
@@ -43,19 +43,20 @@ shader_parameter/turn = 0.0
 shader_parameter/blur = 0.05
 shader_parameter/fill_ratio = 0.0
 
-[node name="Ball" type="RigidBody2D"]
+[node name="Ball" type="RigidBody2D" unique_id=554162041]
 z_index = 5
 physics_material_override = SubResource("PhysicsMaterial_n1buk")
-max_contacts_reported = 3
-contact_monitor = true
 lock_rotation = true
+continuous_cd = 1
+contact_monitor = true
+max_contacts_reported = 3
 angular_damp = 100.0
 script = ExtResource("1_ub8f3")
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=417974352]
 shape = SubResource("CircleShape2D_rslfm")
 
-[node name="名字" type="Label" parent="."]
+[node name="名字" type="Label" parent="." unique_id=891042729]
 unique_name_in_owner = true
 z_index = 10
 custom_minimum_size = Vector2(38, 38)
@@ -81,25 +82,25 @@ theme_override_font_sizes/font_size = 25
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Body" type="MeshInstance2D" parent="."]
+[node name="Body" type="MeshInstance2D" parent="." unique_id=256379657]
 modulate = Color(0.811765, 0.811765, 0, 1)
 material = SubResource("ShaderMaterial_el6bj")
 mesh = SubResource("QuadMesh_lafuq")
 
-[node name="生命" type="MeshInstance2D" parent="Body"]
+[node name="生命" type="MeshInstance2D" parent="Body" unique_id=1473239607]
 unique_name_in_owner = true
 z_index = -1
 material = SubResource("ShaderMaterial_hhkwp")
 rotation = 3.14159
 mesh = SubResource("QuadMesh_u1fwo")
 
-[node name="修为" type="MeshInstance2D" parent="Body"]
+[node name="修为" type="MeshInstance2D" parent="Body" unique_id=2057859793]
 unique_name_in_owner = true
 z_index = -1
 material = SubResource("ShaderMaterial_0381q")
 mesh = SubResource("QuadMesh_u1fwo")
 
-[node name="境界" type="Label" parent="Body"]
+[node name="境界" type="Label" parent="Body" unique_id=942421307]
 unique_name_in_owner = true
 z_index = -1
 custom_minimum_size = Vector2(64, 24)
@@ -119,7 +120,7 @@ theme_override_constants/outline_size = 8
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="年龄" type="Label" parent="Body"]
+[node name="年龄" type="Label" parent="Body" unique_id=848604567]
 unique_name_in_owner = true
 z_index = -1
 custom_minimum_size = Vector2(40, 24)

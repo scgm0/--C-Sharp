@@ -1,8 +1,8 @@
-[gd_scene load_steps=2 format=3 uid="uid://c1ir0s1hbpqnp"]
+[gd_scene format=3 uid="uid://c1ir0s1hbpqnp"]
 
-[ext_resource type="Script" path="res://scripts/Tip.cs" id="1_ofif4"]
+[ext_resource type="Script" uid="uid://e5po243w8bx8" path="res://scripts/Tip.cs" id="1_ofif4"]
 
-[node name="Tip" type="Label"]
+[node name="Tip" type="Label" unique_id=295784490]
 z_index = 1
 anchors_preset = 8
 anchor_left = 0.5
@@ -18,7 +18,7 @@ grow_vertical = 2
 pivot_offset = Vector2(0, 13)
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
-theme_override_constants/outline_size = 5
+theme_override_constants/outline_size = 10
 theme_override_font_sizes/font_size = 16
 text = "提示 1"
 horizontal_alignment = 1

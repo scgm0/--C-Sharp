@@ -48,24 +48,24 @@ public static class 设定 {
 	}
 
 	public static readonly Dictionary<string, Color> 阵营 = new() {
-		{ "红", new Color(0xff4527ff) },
-		{ "黄", new Color(0xffd700ff) },
-		{ "蓝", new Color(0x00bfffff) },
-		{ "绿", new Color(0x6bde32ff) }
+		{ "红", new(/* 0xff2002ff */ 0xff4527ff) },
+		{ "黄", new(0xffff00ff/* 0xffd700ff */) },
+		{ "蓝", new(/* 0x005effff */ 0x00bfffff ) },
+		{ "绿", new(0x00ff00ff/* 0x6bde32ff */) }
 	};
 
 	public static readonly Dictionary<境界, 属性值> 属性 = new() {
-		{ 境界.武徒, new 属性值 { 寿命 = 1.0, 生命上限 = 1.0, 修为上限 = 2.0, 伤害 = 1.0 } },
-		{ 境界.炼精化气, new 属性值 { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
-		{ 境界.炼气化神, new 属性值 { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
-		{ 境界.炼神还虚, new 属性值 { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 3.5, 伤害 = 1.1 } },
-		{ 境界.铜皮铁骨, new 属性值 { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
-		{ 境界.毫发不爽, new 属性值 { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
-		{ 境界.心领神会, new 属性值 { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 5.0, 伤害 = 1.3 } },
-		{ 境界.滴血重生, new 属性值 { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
-		{ 境界.合道同归, new 属性值 { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
-		{ 境界.独步乾坤, new 属性值 { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 7.0, 伤害 = 1.6 } },
-		{ 境界.武圣, new 属性值 { 寿命 = 5, 生命上限 = 5.0, 生命 = 5.0, 修为上限 = 10.0, 伤害 = 2.5 } }
+		{ 境界.武徒, new() { 寿命 = 1.0, 生命上限 = 1.0, 修为上限 = 2.0, 伤害 = 1.0 } },
+		{ 境界.炼精化气, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
+		{ 境界.炼气化神, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
+		{ 境界.炼神还虚, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 3.5, 伤害 = 1.1 } },
+		{ 境界.铜皮铁骨, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
+		{ 境界.毫发不爽, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
+		{ 境界.心领神会, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 5.0, 伤害 = 1.3 } },
+		{ 境界.滴血重生, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
+		{ 境界.合道同归, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
+		{ 境界.独步乾坤, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 7.0, 伤害 = 1.6 } },
+		{ 境界.武圣, new() { 寿命 = 5, 生命上限 = 5.0, 生命 = 5.0, 修为上限 = 10.0, 伤害 = 2.5 } }
 	};
 }
 
@@ -74,47 +74,65 @@ public partial class GlData : Node {
 	public delegate void LogEventHandler(string text, bool announcement = false);
 
 	private PackedScene _ball;
+	private PackedScene _particles;
+	private PackedScene _tip;
+	private PackedScene _inherited;
 
 	public static PackedScene Ball {
-		get => Singletons._ball;
+		get => Instance._ball;
 	}
-
-	private PackedScene _particles;
 
 	public static PackedScene Particles {
-		get => Singletons._particles;
+		get => Instance._particles;
 	}
 
-	public static PackedScene Tip;
-	public static PackedScene Inherited;
-
-	public static readonly List<Ball> BallPool = new List<Ball>();
-
-	public static Dictionary<设定.境界, bool> 境界组 = new();
-
-	public GlData() {
-		Singletons = this;
+	public static PackedScene Tip {
+		get => Instance._tip;
 	}
 
-	public static GlData Singletons { get; private set; }
+	public static PackedScene Inherited {
+		get => Instance._inherited;
+	}
+
+	static private readonly List<Ball> BallPool = new();
+
+	public static readonly Dictionary<设定.境界, bool> 境界组 = new();
+
+	public static GlData Instance { get; private set; }
+
+	public override void _Notification(int what) {
+		if (what != NotificationEnterTree) return;
+		Instance = this;
+	}
 
 	public override void _Ready() {
 		ProcessMode = ProcessModeEnum.Always;
 		_ball = GD.Load<PackedScene>("res://scenes/ball.tscn");
 		_particles = GD.Load<PackedScene>("res://scenes/particles.tscn");
-		Tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
-		Inherited = GD.Load<PackedScene>("res://scenes/传承.tscn");
+		_tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
+		_inherited = GD.Load<PackedScene>("res://scenes/传承.tscn");
 		if (OS.HasFeature("movie")) {
 			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
 		}
 	}
 
 	public override void _Input(InputEvent @event) {
-		if (!OS.HasFeature("movie") && Input.IsActionPressed("ui_accept")) {
-			GetTree().Paused = !GetTree().Paused;
+		if (!OS.HasFeature("movie")) {
+			if (Input.IsActionPressed("重启")) {
+				GetTree().ChangeSceneToFile("res://scenes/main.tscn");
+			}
+
+			if (Input.IsActionPressed("ui_accept")) {
+				GetTree().Paused = !GetTree().Paused;
+			}
+		}
+
+		if (Input.IsActionPressed("ui_cancel")) {
+			GetTree().Quit();
 		}
 	}
 
+/*
 	public static Ball BallPush() {
 		Ball ball;
 		if (BallPool.Count < 1) {
@@ -133,6 +151,7 @@ public partial class GlData : Node {
 		ball.GetNode("CollisionShape2D").SetDeferred("disabled", false);
 		return ball;
 	}
+*/
 
 	public static void BallReturnPoll(Ball ball) {
 		BallPool.Add(ball);
@@ -149,7 +168,7 @@ public partial class GlData : Node {
 	}
 
 	public static void MainLog(string text, bool announcement = false) {
-		Singletons.EmitSignal(SignalName.Log, text, announcement);
+		Instance.EmitSignal(SignalName.Log, text, announcement);
 	}
 
 	public static string GetGenerateRandomChineseCharacter() {

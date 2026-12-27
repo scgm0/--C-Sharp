@@ -1,11 +1,11 @@
-[gd_scene load_steps=16 format=3 uid="uid://bp4kxrdwo0t8m"]
+[gd_scene format=3 uid="uid://bp4kxrdwo0t8m"]
 
-[ext_resource type="Script" path="res://scripts/Main.cs" id="1_e2hwx"]
+[ext_resource type="Script" uid="uid://lcoti0xjosma" path="res://scripts/Main.cs" id="1_e2hwx"]
 [ext_resource type="PackedScene" uid="uid://bs6fl1xr7qg8i" path="res://scenes/出生点.tscn" id="2_f5n3k"]
-[ext_resource type="Script" path="res://scripts/境界榜.cs" id="3_rqxc0"]
+[ext_resource type="Script" uid="uid://drltlpk04cprr" path="res://scripts/境界榜.cs" id="3_rqxc0"]
 [ext_resource type="LabelSettings" uid="uid://t6gs2dhkqdxe" path="res://assets/榜单.tres" id="4_u81o2"]
-[ext_resource type="Script" path="res://scripts/杀戮榜.cs" id="4_yl8ev"]
-[ext_resource type="Script" path="res://scripts/资质榜.cs" id="5_lndp6"]
+[ext_resource type="Script" uid="uid://dpsif6fot7be5" path="res://scripts/杀戮榜.cs" id="4_yl8ev"]
+[ext_resource type="Script" uid="uid://cras3vv7ug43" path="res://scripts/资质榜.cs" id="5_lndp6"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_cemfa"]
 friction = 0.0
@@ -32,118 +32,133 @@ size = Vector2(1920, 20)
 [sub_resource type="QuadMesh" id="QuadMesh_fps1m"]
 size = Vector2(1920, 20)
 
-[sub_resource type="Environment" id="Environment_y65u6"]
-background_mode = 3
-glow_levels/2 = 0.2
-glow_levels/3 = 0.4
-glow_levels/4 = 0.6
-glow_levels/6 = 1.0
-glow_levels/7 = 1.0
+[sub_resource type="Environment" id="Environment_8pgcf"]
 glow_normalized = true
-glow_intensity = 8.0
-glow_strength = 1.75
-glow_blend_mode = 1
-glow_hdr_threshold = 1.1
-glow_hdr_scale = 4.0
 
-[node name="Main" type="Node2D"]
+[node name="Main" type="Node2D" unique_id=75082609]
+oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
 "限时" = 2000
 
-[node name="StaticBody2D" type="StaticBody2D" parent="."]
+[node name="StaticBody2D" type="StaticBody2D" parent="." unique_id=839455521]
 collision_layer = 3
 collision_mask = 3
 physics_material_override = SubResource("PhysicsMaterial_cemfa")
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="StaticBody2D" unique_id=1919139370]
 position = Vector2(10, 540)
 shape = SubResource("RectangleShape2D_w7y2f")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D" unique_id=2117804782]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
-[node name="CollisionShape2D2" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D2" type="CollisionShape2D" parent="StaticBody2D" unique_id=715858862]
 position = Vector2(1910, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D2"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D2" unique_id=652655968]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
-[node name="CollisionShape2D3" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D3" type="CollisionShape2D" parent="StaticBody2D" unique_id=1945479581]
 position = Vector2(960, 10)
 shape = SubResource("RectangleShape2D_xrusb")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D3"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D3" unique_id=1451791170]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_vuq1k")
 
-[node name="CollisionShape2D4" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D4" type="CollisionShape2D" parent="StaticBody2D" unique_id=946732386]
 position = Vector2(960, 1070)
 shape = SubResource("RectangleShape2D_kck1e")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D4"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D4" unique_id=1784978806]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_fps1m")
 
-[node name="CollisionShape2D5" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D5" type="CollisionShape2D" parent="StaticBody2D" unique_id=453756628]
 position = Vector2(430, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D5"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D5" unique_id=1200986374]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
-[node name="CollisionShape2D6" type="CollisionShape2D" parent="StaticBody2D"]
+[node name="CollisionShape2D6" type="CollisionShape2D" parent="StaticBody2D" unique_id=320621894]
 position = Vector2(1490, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D6"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D6" unique_id=1931374112]
 modulate = Color(0.286275, 0.286275, 0.286275, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
-[node name="地图" type="CanvasGroup" parent="StaticBody2D"]
+[node name="地图" type="CanvasGroup" parent="StaticBody2D" unique_id=1824877242]
 unique_name_in_owner = true
 
-[node name="红出生点" parent="StaticBody2D/地图" instance=ExtResource("2_f5n3k")]
+[node name="红出生点" parent="StaticBody2D/地图" unique_id=530029765 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
 position = Vector2(500, 80)
 linear_velocity = Vector2(100, 0)
 metadata/_edit_group_ = true
 
-[node name="黄出生点" parent="StaticBody2D/地图" instance=ExtResource("2_f5n3k")]
+[node name="黄出生点" parent="StaticBody2D/地图" unique_id=350006993 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
 position = Vector2(1420, 80)
 metadata/_edit_group_ = true
 
-[node name="蓝出生点" parent="StaticBody2D/地图" instance=ExtResource("2_f5n3k")]
+[node name="蓝出生点" parent="StaticBody2D/地图" unique_id=1405931630 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
 position = Vector2(1420, 1000)
 linear_velocity = Vector2(-100, 0)
 metadata/_edit_group_ = true
 
-[node name="绿出生点" parent="StaticBody2D/地图" instance=ExtResource("2_f5n3k")]
+[node name="绿出生点" parent="StaticBody2D/地图" unique_id=326614893 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
 position = Vector2(500, 1000)
 linear_velocity = Vector2(0, -100)
 metadata/_edit_group_ = true
 
-[node name="机缘点" parent="StaticBody2D/地图" instance=ExtResource("2_f5n3k")]
+[node name="机缘点" parent="StaticBody2D/地图" unique_id=926726085 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
 visible = false
 position = Vector2(960, 80)
 linear_velocity = Vector2(100, 100)
 
-[node name="CanvasLayer" type="CanvasLayer" parent="."]
+[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=1947657096]
 layer = -1
 
-[node name="Label" type="Label" parent="CanvasLayer"]
+[node name="ColorRect" type="ColorRect" parent="CanvasLayer" unique_id=2068661297]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+color = Color(0, 0, 0, 1)
+
+[node name="Hud" type="Control" parent="CanvasLayer" unique_id=2112228422]
+unique_name_in_owner = true
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Label" type="Label" parent="CanvasLayer/Hud" unique_id=1081297936]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -200.0
+offset_top = -73.0
+offset_right = 200.0
+offset_bottom = 73.0
+grow_horizontal = 2
+grow_vertical = 2
+size_flags_horizontal = 0
 theme_override_colors/font_color = Color(1, 1, 1, 0.0980392)
 theme_override_font_sizes/font_size = 100
 text = "神麤詭末
@@ -151,25 +166,27 @@ text = "神麤詭末
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="年月" type="Label" parent="CanvasLayer"]
+[node name="年月" type="Label" parent="CanvasLayer/Hud" unique_id=1099344102]
 unique_name_in_owner = true
+layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = -47.5
+offset_left = -55.0
 offset_top = 40.0
-offset_right = 47.5
-offset_bottom = 85.0
+offset_right = 55.0
+offset_bottom = 92.0
 grow_horizontal = 2
 theme_override_font_sizes/font_size = 35
 text = "0年1月"
 
-[node name="日志" type="RichTextLabel" parent="CanvasLayer"]
+[node name="日志" type="RichTextLabel" parent="CanvasLayer/Hud" unique_id=397628305]
 unique_name_in_owner = true
 process_thread_group = 1
 process_thread_group_order = 0
 process_thread_messages = 0
 custom_minimum_size = Vector2(380, 500)
+layout_mode = 1
 anchors_preset = 3
 anchor_left = 1.0
 anchor_top = 1.0
@@ -190,7 +207,8 @@ shortcut_keys_enabled = false
 threaded = true
 progress_bar_delay = -1
 
-[node name="HBoxContainer" type="HBoxContainer" parent="CanvasLayer"]
+[node name="HBoxContainer" type="HBoxContainer" parent="CanvasLayer/Hud" unique_id=354288961]
+layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
@@ -202,20 +220,20 @@ grow_horizontal = 0
 size_flags_horizontal = 3
 size_flags_vertical = 3
 
-[node name="境界榜" type="VBoxContainer" parent="CanvasLayer/HBoxContainer"]
+[node name="境界榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=485534775]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("3_rqxc0")
 
-[node name="Label" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1085004534]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
 text = "境界榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1721568408]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -223,7 +241,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=798600103]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -231,7 +249,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=304041207]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -239,7 +257,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=950725015]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -247,7 +265,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=737171546]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -255,7 +273,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=953367675]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -263,7 +281,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=61350626]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -271,7 +289,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=803464982]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -279,7 +297,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=469521721]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -287,7 +305,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/HBoxContainer/境界榜"]
+[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1255986583]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -295,20 +313,20 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="杀戮榜" type="VBoxContainer" parent="CanvasLayer/HBoxContainer"]
+[node name="杀戮榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=520060783]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("4_yl8ev")
 
-[node name="Label" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=2002152864]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
 text = "杀戮榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1318246411]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -316,7 +334,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1644285006]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -324,7 +342,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=24272593]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -332,7 +350,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=676610800]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -340,7 +358,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1286427007]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -348,7 +366,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1446904029]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -356,7 +374,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=473477542]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -364,7 +382,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=720401457]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -372,7 +390,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1865521368]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -380,7 +398,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/HBoxContainer/杀戮榜"]
+[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=910450508]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -388,21 +406,20 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="资质榜" type="VBoxContainer" parent="CanvasLayer/HBoxContainer"]
+[node name="资质榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=1807843285]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("5_lndp6")
 
-[node name="Label" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=220346417]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
-text = "资质榜
-"
+text = "资质榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=171641423]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -410,7 +427,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=2140966616]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -418,7 +435,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=72103106]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -426,7 +443,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1138307743]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -434,7 +451,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1386068769]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -442,7 +459,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1079642771]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -450,7 +467,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1179354639]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -458,7 +475,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1550214262]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -466,7 +483,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1902815518]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -474,7 +491,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/HBoxContainer/资质榜"]
+[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1857375805]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -482,17 +499,18 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="CanvasLayer2" type="CanvasLayer" parent="."]
+[node name="CanvasLayer2" type="CanvasLayer" parent="." unique_id=112126332]
 
-[node name="ColorRect" type="ColorRect" parent="CanvasLayer2"]
+[node name="ColorRect" type="ColorRect" parent="CanvasLayer2" unique_id=459253573]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-color = Color(0, 0, 0, 0.498039)
+color = Color(0, 0, 0, 0.376471)
+metadata/_edit_use_anchors_ = true
 
-[node name="Label" type="Label" parent="CanvasLayer2/ColorRect"]
+[node name="Label" type="Label" parent="CanvasLayer2/ColorRect" unique_id=636661716]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -505,7 +523,7 @@ theme_override_font_sizes/font_size = 50
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label" type="Label" parent="CanvasLayer2"]
+[node name="Label" type="Label" parent="CanvasLayer2" unique_id=1415748912]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -517,7 +535,7 @@ theme_override_font_sizes/font_size = 50
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="公告" type="RichTextLabel" parent="CanvasLayer2"]
+[node name="公告" type="RichTextLabel" parent="CanvasLayer2" unique_id=1799977535]
 unique_name_in_owner = true
 modulate = Color(1, 1, 1, 0)
 anchors_preset = 14
@@ -534,10 +552,10 @@ bbcode_enabled = true
 fit_content = true
 scroll_active = false
 
-[node name="Timer" type="Timer" parent="."]
+[node name="Timer" type="Timer" parent="." unique_id=560804348]
 wait_time = 0.05
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
-environment = SubResource("Environment_y65u6")
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1102872882]
+environment = SubResource("Environment_8pgcf")
 
 [connection signal="timeout" from="Timer" to="." method="_OnTimerTimeout"]

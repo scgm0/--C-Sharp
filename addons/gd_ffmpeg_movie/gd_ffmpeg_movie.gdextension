@@ -1,0 +1,9 @@
+[configuration]
+
+entry_symbol = "gd_ffmpeg_movie_library_init"
+compatibility_minimum = "4.8"
+
+[libraries]
+
+linux.debug.x86_64 = "res://addons/gd_ffmpeg_movie/bin/gdmoviewriter.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://addons/gd_ffmpeg_movie/bin/gdmoviewriter.linux.template_release.x86_64.so"

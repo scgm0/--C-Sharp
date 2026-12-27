@@ -1,0 +1,379 @@
+diff --git a/main/main.cpp b/main/main.cpp
+index a610a141df..24323a8932 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -5235,6 +5235,9 @@ bool Main::iteration() {
+ #endif
+ 
+ 	if (fixed_fps != -1) {
++		if (exit && movie_writer) {
++			movie_writer->flush_frames();
++		}
+ 		return exit;
+ 	}
+ 
+@@ -5267,6 +5270,9 @@ bool Main::iteration() {
+ 	}
+ #endif
+ 
++	if (exit && movie_writer) {
++		movie_writer->flush_frames();
++	}
+ 	return exit;
+ }
+ 
+diff --git a/servers/movie_writer/movie_writer.cpp b/servers/movie_writer/movie_writer.cpp
+index 9c123aaddc..261d6bf75d 100644
+--- a/servers/movie_writer/movie_writer.cpp
++++ b/servers/movie_writer/movie_writer.cpp
+@@ -33,13 +33,18 @@
+ #include "core/config/engine.h"
+ #include "core/config/project_settings.h"
+ #include "core/io/dir_access.h"
++#include "core/object/callable_mp.h"
+ #include "core/object/class_db.h"
++#include "core/os/os.h"
+ #include "core/os/time.h"
+ #include "core/templates/rb_set.h"
+ #include "scene/main/window.h"
+ #include "servers/audio/audio_driver_dummy.h"
+ #include "servers/display/display_server_enums.h"
+ #include "servers/rendering/rendering_server.h"
++#ifdef RD_ENABLED
++#include "servers/rendering/rendering_device.h"
++#endif
+ 
+ MovieWriter *MovieWriter::writers[MovieWriter::MAX_WRITERS];
+ uint32_t MovieWriter::writer_count = 0;
+@@ -132,6 +137,12 @@ void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String
+ 	audio_channels = AudioDriverDummy::get_dummy_singleton()->get_channels();
+ 	audio_mix_buffer.resize(mix_rate * audio_channels / fps);
+ 
++	async_readback_checked = false;
++	async_readback = false;
++	resize_frames = true;
++	pending_frames.clear();
++	async_download_callable = callable_mp(this, &MovieWriter::_on_texture_downloaded);
++
+ 	write_begin(movie_size, p_fps, p_base_path);
+ }
+ 
+@@ -148,6 +159,8 @@ void MovieWriter::_bind_methods() {
+ 	GDVIRTUAL_BIND(_write_frame, "frame_image", "audio_frame_block")
+ 	GDVIRTUAL_BIND(_write_end)
+ 
++	ClassDB::bind_method(D_METHOD("set_resize_frames", "enabled"), &MovieWriter::set_resize_frames);
++
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/mix_rate", PROPERTY_HINT_RANGE, "8000,192000,1,suffix:Hz"), 48000);
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/speaker_mode", PROPERTY_HINT_ENUM, "Stereo,3.1,5.1,7.1"), 0);
+ 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "editor/movie_writer/video_quality", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.75);
+@@ -162,6 +175,10 @@ void MovieWriter::_bind_methods() {
+ 	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "editor/movie_writer/fps", PROPERTY_HINT_RANGE, "1,300,1,suffix:FPS"), 60);
+ }
+ 
++void MovieWriter::set_resize_frames(bool p_resize) {
++	resize_frames = p_resize;
++}
++
+ void MovieWriter::set_extensions_hint() {
+ 	RBSet<String> found;
+ 	for (uint32_t i = 0; i < writer_count; i++) {
+@@ -183,25 +200,10 @@ void MovieWriter::set_extensions_hint() {
+ 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "editor/movie_writer/movie_file", PROPERTY_HINT_GLOBAL_SAVE_FILE, ext_hint));
+ }
+ 
+-void MovieWriter::add_frame() {
+-	const int movie_time_seconds = Engine::get_singleton()->get_frames_drawn() / fps;
+-	const int frame_remainder = Engine::get_singleton()->get_frames_drawn() % fps;
+-	const String movie_time = vformat("%s:%s:%s:%s",
+-			String::num(movie_time_seconds / 3600, 0).pad_zeros(2),
+-			String::num((movie_time_seconds % 3600) / 60, 0).pad_zeros(2),
+-			String::num(movie_time_seconds % 60, 0).pad_zeros(2),
+-			String::num(frame_remainder, 0).pad_zeros(2));
+-
+-	Window *main_window = Window::get_from_id(DisplayServerEnums::MAIN_WINDOW_ID);
+-	if (main_window) {
+-		main_window->set_title(vformat("MovieWriter: Frame %d (time: %s) - %s", Engine::get_singleton()->get_frames_drawn(), movie_time, project_name));
+-	}
+-
+-	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
+-	RID main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
+-	Ref<Image> vp_tex = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
++Ref<Image> MovieWriter::_prepare_frame_image(const Ref<Image> &p_image, RID p_main_vp_rid) {
++	Ref<Image> vp_tex = p_image;
+ 
+-	if (vp_tex->get_size() != movie_size) {
++	if (resize_frames && vp_tex->get_size() != movie_size) {
+ 		// Resize the texture to the output resolution if it differs from the current viewport size.
+ 		// This ensures all frames have the same resolution, as not all video formats and players
+ 		// support resolution changes during playback.
+@@ -231,13 +233,212 @@ void MovieWriter::add_frame() {
+ 		vp_tex->resize(movie_size.width, movie_size.height, Image::INTERPOLATE_BILINEAR);
+ 	}
+ 
+-	if (RenderingServer::get_singleton()->viewport_is_using_hdr_2d(main_vp_rid)) {
++	if (p_main_vp_rid.is_valid() && RenderingServer::get_singleton()->viewport_is_using_hdr_2d(p_main_vp_rid)) {
+ 		if (RenderingServer::get_singleton()->get_current_rendering_method() != "gl_compatibility") {
+ 			vp_tex->linear_to_srgb();
+ 		}
+ 		vp_tex->convert(Image::FORMAT_RGBA8);
+ 	}
+ 
++	return vp_tex;
++}
++
++void MovieWriter::_on_texture_downloaded(const PackedByteArray &p_data) {
++	// 回调按提交顺序到达，填充最早一个尚未拿到数据的帧。
++	for (int i = 0; i < pending_frames.size(); i++) {
++		if (!pending_frames.write[i].has_data) {
++			pending_frames.write[i].data = p_data;
++			pending_frames.write[i].has_data = true;
++			return;
++		}
++	}
++}
++
++void MovieWriter::_write_pending_front(RID p_main_vp_rid) {
++	PendingFrame pf = pending_frames[0];
++	if (!pf.has_data) {
++		return;
++	}
++
++	Ref<Image> vp_tex = pf.image;
++	if (vp_tex.is_null()) {
++		uint32_t bytes_per_pixel = 0;
++		if (pf.format == Image::FORMAT_RGBA8) {
++			bytes_per_pixel = 4;
++		} else if (pf.format == Image::FORMAT_RGBAH) {
++			bytes_per_pixel = 8;
++		}
++		if (bytes_per_pixel == 0 || pf.width <= 0 || pf.height <= 0 || uint64_t(pf.data.size()) != uint64_t(pf.width) * uint64_t(pf.height) * bytes_per_pixel) {
++			ERR_PRINT(vformat("MovieWriter: unexpected asynchronous frame buffer size (%d bytes, format %d, %dx%d).", pf.data.size(), int(pf.format), pf.width, pf.height));
++			pending_frames.remove_at(0);
++			return;
++		}
++		vp_tex = Image::create_from_data(pf.width, pf.height, false, pf.format, pf.data);
++	}
++	if (vp_tex.is_null() || vp_tex->is_empty()) {
++		ERR_PRINT("MovieWriter: could not create frame image from downloaded data.");
++		pending_frames.remove_at(0);
++		return;
++	}
++
++	vp_tex = _prepare_frame_image(vp_tex, p_main_vp_rid);
++
++	uint64_t encoding_start_usec = Time::get_singleton()->get_ticks_usec();
++	write_frame(vp_tex, pf.audio.ptr());
++	uint64_t encoding_end_usec = Time::get_singleton()->get_ticks_usec();
++	encoding_time_usec += encoding_end_usec - encoding_start_usec;
++
++	pending_frames.remove_at(0);
++}
++
++void MovieWriter::_flush_pending_frames() {
++	if (pending_frames.is_empty()) {
++		return;
++	}
++
++	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++	RID main_vp_texture;
++	if (main_vp_rid.is_valid()) {
++		main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
++	}
++
++#ifdef RD_ENABLED
++	if (async_readback && main_vp_texture.is_valid()) {
++		RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
++		if (rd) {
++			RID rd_tex = RenderingServer::get_singleton()->texture_get_rd_texture(main_vp_texture, false);
++			if (rd_tex.is_valid()) {
++				// 强制完成剩余已排队的 GPU 拷贝并触发回调。
++				rd->texture_get_data(rd_tex, 0);
++			}
++		}
++	}
++#endif
++
++	while (!pending_frames.is_empty()) {
++		if (!pending_frames[0].has_data && main_vp_texture.is_valid()) {
++			WARN_PRINT_ONCE("MovieWriter: asynchronous frame download did not complete; falling back to synchronous readback for the remaining frames.");
++			Ref<Image> img = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
++			if (img.is_valid()) {
++				pending_frames.write[0].image = img;
++				pending_frames.write[0].has_data = true;
++			}
++		}
++		if (pending_frames[0].has_data) {
++			_write_pending_front(main_vp_rid);
++		} else {
++			ERR_PRINT("MovieWriter: dropping a frame whose asynchronous download never completed (viewport is no longer available).");
++			pending_frames.remove_at(0);
++		}
++	}
++}
++
++void MovieWriter::flush_frames() {
++	_flush_pending_frames();
++}
++
++void MovieWriter::add_frame() {
++	const int movie_time_seconds = Engine::get_singleton()->get_frames_drawn() / fps;
++	const int frame_remainder = Engine::get_singleton()->get_frames_drawn() % fps;
++	const String movie_time = vformat("%s:%s:%s:%s",
++			String::num(movie_time_seconds / 3600, 0).pad_zeros(2),
++			String::num((movie_time_seconds % 3600) / 60, 0).pad_zeros(2),
++			String::num(movie_time_seconds % 60, 0).pad_zeros(2),
++			String::num(frame_remainder, 0).pad_zeros(2));
++
++	Window *main_window = Window::get_from_id(DisplayServerEnums::MAIN_WINDOW_ID);
++	if (main_window) {
++		main_window->set_title(vformat("MovieWriter: Frame %d (time: %s) - %s", Engine::get_singleton()->get_frames_drawn(), movie_time, project_name));
++	}
++
++	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++	RID main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
++
++	if (!async_readback_checked) {
++		async_readback_checked = true;
++#ifdef RD_ENABLED
++		RenderingServer *rs = RenderingServer::get_singleton();
++		RenderingDevice *rd = rs->get_rendering_device();
++		if (rd && !OS::get_singleton()->is_separate_thread_rendering_enabled() && rs->get_current_rendering_method() != "gl_compatibility") {
++			RID rd_tex = rs->texture_get_rd_texture(main_vp_texture, false);
++			if (rd_tex.is_valid()) {
++				RenderingDevice::TextureFormat tf = rd->texture_get_format(rd_tex);
++				const bool supported = tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM ||
++						tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_SRGB ||
++						tf.format == RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT;
++				if (supported && tf.width > 0 && tf.height > 0) {
++					async_readback = true;
++				}
++			}
++		}
++#endif
++	}
++
++	if (async_readback) {
++#ifdef RD_ENABLED
++		RenderingServer *rs = RenderingServer::get_singleton();
++		RenderingDevice *rd = rs->get_rendering_device();
++		if (rd) {
++			rs->viewport_set_measure_render_time(main_vp_rid, true);
++			cpu_time += rs->viewport_get_measured_render_time_cpu(main_vp_rid);
++			cpu_time += rs->get_frame_setup_time_cpu();
++			gpu_time += rs->viewport_get_measured_render_time_gpu(main_vp_rid);
++
++			AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
++
++			PendingFrame pf;
++			pf.audio.resize(audio_mix_buffer.size());
++			if (audio_mix_buffer.size() > 0) {
++				memcpy(pf.audio.ptrw(), audio_mix_buffer.ptr(), audio_mix_buffer.size() * sizeof(int32_t));
++			}
++
++			RID rd_tex = rs->texture_get_rd_texture(main_vp_texture, false);
++			bool pushed = false;
++			bool submitted = false;
++			if (rd_tex.is_valid()) {
++				RenderingDevice::TextureFormat tf = rd->texture_get_format(rd_tex);
++				Image::Format fmt = Image::FORMAT_MAX;
++				if (tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM || tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_SRGB) {
++					fmt = Image::FORMAT_RGBA8;
++				} else if (tf.format == RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT) {
++					fmt = Image::FORMAT_RGBAH;
++				}
++				if (fmt != Image::FORMAT_MAX && tf.width > 0 && tf.height > 0) {
++					pf.format = fmt;
++					pf.width = tf.width;
++					pf.height = tf.height;
++					pending_frames.push_back(pf);
++					pushed = true;
++					submitted = (rd->texture_get_data_async(rd_tex, 0, async_download_callable) == OK);
++				}
++			}
++
++			if (!submitted) {
++				// 本帧回退到同步读回（同时冲刷未完成的请求）。
++				Ref<Image> sync_image = rs->texture_2d_get(main_vp_texture);
++				if (!pushed) {
++					pending_frames.push_back(pf);
++				}
++				PendingFrame &back = pending_frames.write[pending_frames.size() - 1];
++				if (!back.has_data) {
++					back.image = sync_image;
++					back.has_data = sync_image.is_valid();
++				}
++			}
++
++			if (!pending_frames.is_empty() && pending_frames[0].has_data) {
++				_write_pending_front(main_vp_rid);
++			}
++			return;
++		}
++#endif
++		// 请求了异步读回但不可用，改回同步路径。
++		async_readback = false;
++	}
++
++	Ref<Image> vp_tex = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
++	vp_tex = _prepare_frame_image(vp_tex, main_vp_rid);
++
+ 	RenderingServer::get_singleton()->viewport_set_measure_render_time(main_vp_rid, true);
+ 	cpu_time += RenderingServer::get_singleton()->viewport_get_measured_render_time_cpu(main_vp_rid);
+ 	cpu_time += RenderingServer::get_singleton()->get_frame_setup_time_cpu();
+@@ -252,6 +453,8 @@ void MovieWriter::add_frame() {
+ }
+ 
+ void MovieWriter::end() {
++	_flush_pending_frames();
++
+ 	uint64_t encoding_start_usec = Time::get_singleton()->get_ticks_usec();
+ 	write_end();
+ 	uint64_t encoding_end_usec = Time::get_singleton()->get_ticks_usec();
+diff --git a/servers/movie_writer/movie_writer.h b/servers/movie_writer/movie_writer.h
+index 7f917d84c6..97cf5c2537 100644
+--- a/servers/movie_writer/movie_writer.h
++++ b/servers/movie_writer/movie_writer.h
+@@ -54,6 +54,29 @@ class MovieWriter : public Object {
+ 
+ 	LocalVector<int32_t> audio_mix_buffer;
+ 
++	// 异步读回状态：可用时先由 GPU 拷贝，后续帧再取回，
++	// 避免每帧在主线程阻塞于 RenderingServer::texture_2d_get().
++	struct PendingFrame {
++		Vector<int32_t> audio;
++		Ref<Image> image;
++		Vector<uint8_t> data;
++		int width = 0;
++		int height = 0;
++		Image::Format format = Image::FORMAT_MAX;
++		bool has_data = false;
++	};
++
++	bool async_readback = false;
++	bool async_readback_checked = false;
++	bool resize_frames = true;
++	Callable async_download_callable;
++	Vector<PendingFrame> pending_frames;
++
++	Ref<Image> _prepare_frame_image(const Ref<Image> &p_image, RID p_main_vp_rid);
++	void _on_texture_downloaded(const PackedByteArray &p_data);
++	void _write_pending_front(RID p_main_vp_rid);
++	void _flush_pending_frames();
++
+ 	enum {
+ 		MAX_WRITERS = 8
+ 	};
+@@ -89,6 +112,12 @@ public:
+ 
+ 	void begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path);
+ 	void add_frame();
++	// 写出仍在等待异步读回的画面；必须在主视口与 RenderingDevice
++	// 仍然有效时调用（场景树销毁前）。
++	void flush_frames();
++	// 允许自行处理缩放的写入器（如在独立编码进程中）直接拿到
++	// 视口分辨率画面，免去主线程逐帧 CPU 缩放。
++	void set_resize_frames(bool p_resize);
+ 
+ 	static void set_extensions_hint();
+ 

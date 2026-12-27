@@ -8,7 +8,7 @@ public partial class 杀戮榜 : VBoxContainer {
 	private Array<Label> _labels;
 
 	public override void _Ready() {
-		_labels = new Array<Label> {
+		_labels = new() {
 			GetNode<Label>("Label1"),
 			GetNode<Label>("Label2"),
 			GetNode<Label>("Label3"),
@@ -34,7 +34,7 @@ public partial class 杀戮榜 : VBoxContainer {
 			var label = _labels[i];
 			var ball = (Ball)balls[i];
 			label.Modulate = Colors.Black;
-			if (ball == null) {
+			if (ball == null || ball.已死) {
 				continue;
 			}
 		

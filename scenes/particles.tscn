@@ -1,4 +1,4 @@
-[gd_scene load_steps=8 format=3 uid="uid://bnhbdijoo2p3e"]
+[gd_scene format=3 uid="uid://bnhbdijoo2p3e"]
 
 [ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="1_c1qw3"]
 
@@ -19,11 +19,9 @@ curve = SubResource("Curve_vbh0h")
 [sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_cgq8w"]
 particle_flag_disable_z = true
 spread = 180.0
-gravity = Vector3(0, 0, 0)
 initial_velocity_min = 50.0
 initial_velocity_max = 100.0
-orbit_velocity_min = 0.0
-orbit_velocity_max = 0.0
+gravity = Vector3(0, 0, 0)
 scale_min = 0.05
 scale_max = 0.1
 scale_curve = SubResource("CurveTexture_td6ed")
@@ -41,10 +39,10 @@ func _ready() -> void:
 
 "
 
-[node name="Particles" type="GPUParticles2D"]
+[node name="Particles" type="GPUParticles2D" unique_id=1594676672]
 emitting = false
 amount = 50
-process_material = SubResource("ParticleProcessMaterial_cgq8w")
 texture = ExtResource("1_c1qw3")
 one_shot = true
+process_material = SubResource("ParticleProcessMaterial_cgq8w")
 script = SubResource("GDScript_jkt6c")

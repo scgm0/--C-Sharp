@@ -8,7 +8,7 @@ namespace 球武道.scripts;
 
 public partial class Main : Node2D {
 	private bool _t = true;
-	private List<string> _logs = new();
+	private readonly List<string> _logs = new();
 	private bool _log = true;
 	private readonly List<string> _announcements = new();
 	private bool _announcement = true;
@@ -34,7 +34,7 @@ public partial class Main : Node2D {
 
 
 	public override void _Ready() {
-		GlData.Singletons.Log += OnSingletonsOnLog;
+		GlData.Instance.Log += OnSingletonsOnLog;
 		// _thread = new Thread(() => {
 		// 	while (年 <= 限时) {
 		// 		Thread.Sleep(50);
@@ -83,8 +83,8 @@ public partial class Main : Node2D {
 			// _thread.Start();
 			地图.AddChild(出生("红", 红出生点.GlobalPosition));
 			地图.AddChild(出生("黄", 黄出生点.GlobalPosition));
-			地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
 			地图.AddChild(出生("蓝", 蓝出生点.GlobalPosition));
+			地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
 		}));
 	}
 
@@ -94,19 +94,18 @@ public partial class Main : Node2D {
 			日志.AppendText(_logs[0]);
 			日志.AppendText("[font_size=6]\n\n[/font_size]");
 			_logs.RemoveAt(0);
-			await ToSignal(GetTree().CreateTimer(0.1), Timer.SignalName.Timeout);
+			await ToSignal(GetTree().CreateTimer(0.05), Timer.SignalName.Timeout);
 			_log = true;
 		}
-		
-		if (_announcements.Count > 0 && _announcement) {
-			_announcement = false;
-			公告.Text = _announcements[0];
-			_announcements.RemoveAt(0);
-			var tween = CreateTween();
-			tween.TweenProperty(公告, "modulate:a", 1.0, 0.5);
-			tween.TweenProperty(公告, "modulate:a", 0.0, 0.2).SetDelay(3);
-			tween.TweenCallback(Callable.From(() => _announcement = true));
-		}
+
+		if (_announcements.Count <= 0 || !_announcement) return;
+		_announcement = false;
+		公告.Text = _announcements[0];
+		_announcements.RemoveAt(0);
+		var tween = CreateTween();
+		tween.TweenProperty(公告, "modulate:a", 1.0, 0.5);
+		tween.TweenProperty(公告, "modulate:a", 0.0, 0.2).SetDelay(3);
+		tween.TweenCallback(Callable.From(() => _announcement = true));
 	}
 
 	private async void _OnTimerTimeout() {
@@ -119,8 +118,8 @@ public partial class Main : Node2D {
 			if (年 % 5 == 0) {
 				地图.AddChild(出生("红", 红出生点.GlobalPosition));
 				地图.AddChild(出生("黄", 黄出生点.GlobalPosition));
-				地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
 				地图.AddChild(出生("蓝", 蓝出生点.GlobalPosition));
+				地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
 			}
 
 			if (年 > 限时) {
@@ -191,11 +190,11 @@ public partial class Main : Node2D {
 	public static Ball 出生(string 身份, Vector2 pos, Ball ball = null) {
 		ball ??= GlData.Ball.Instantiate<Ball>();
 		ball.GlobalPosition = pos;
-		ball.LinearVelocity = new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 30;
+		ball.LinearVelocity = new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
 		ball.名字 = GlData.GetGenerateRandomChineseCharacter();
 		ball.身份 = 身份;
-		// ball.境界 = 设定.境界.武徒;
-		// ball.年龄 = 0;
+		ball.境界 = 设定.境界.武徒;
+		ball.年龄 = 0;
 		ball.AddToGroup(身份);
 		// ball.AddToGroup("武者");
 		if (ball.IsNodeReady()) {

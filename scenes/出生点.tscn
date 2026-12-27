@@ -1,6 +1,6 @@
-[gd_scene load_steps=15 format=3 uid="uid://bs6fl1xr7qg8i"]
+[gd_scene format=3 uid="uid://bs6fl1xr7qg8i"]
 
-[ext_resource type="Shader" path="res://assets/circle.gdshader" id="1_y2ogf"]
+[ext_resource type="Shader" uid="uid://bdpu0pmlfkhpd" path="res://assets/circle.gdshader" id="1_y2ogf"]
 [ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="2_bwxlr"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_m3ia1"]
@@ -75,14 +75,14 @@ tracks/0/keys = {
 
 [sub_resource type="AnimationLibrary" id="AnimationLibrary_tpep1"]
 _data = {
-"RESET": SubResource("Animation_v35un"),
-"闪烁": SubResource("Animation_mmcd5")
+&"RESET": SubResource("Animation_v35un"),
+&"闪烁": SubResource("Animation_mmcd5")
 }
 
 [sub_resource type="CircleShape2D" id="CircleShape2D_knoct"]
 radius = 50.0
 
-[node name="出生点" type="RigidBody2D"]
+[node name="出生点" type="RigidBody2D" unique_id=1951048920]
 z_index = 1
 collision_layer = 0
 collision_mask = 2
@@ -94,43 +94,41 @@ freeze = true
 linear_velocity = Vector2(0, 100)
 angular_damp = 100.0
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="."]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="." unique_id=1324507930]
 modulate = Color(2, 2, 2, 1)
 material = SubResource("ShaderMaterial_gkpfg")
 mesh = SubResource("QuadMesh_lvu88")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="MeshInstance2D"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="MeshInstance2D" unique_id=1119539124]
 show_behind_parent = true
 material = SubResource("ShaderMaterial_0gynk")
 mesh = SubResource("QuadMesh_qx7xe")
 
-[node name="MeshInstance2D2" type="MeshInstance2D" parent="MeshInstance2D"]
+[node name="MeshInstance2D2" type="MeshInstance2D" parent="MeshInstance2D" unique_id=2031472264]
 modulate = Color(1, 1, 1, 0.196078)
 show_behind_parent = true
 material = SubResource("ShaderMaterial_4d53a")
 mesh = SubResource("QuadMesh_3oucg")
 texture = ExtResource("2_bwxlr")
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1112225958]
 shape = SubResource("CircleShape2D_4ox4l")
 
-[node name="Sprite2D" type="Sprite2D" parent="."]
+[node name="Sprite2D" type="Sprite2D" parent="." unique_id=466042619]
 modulate = Color(1, 1, 1, 0.196078)
 scale = Vector2(0.55, 0.55)
 texture = ExtResource("2_bwxlr")
 
-[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
-libraries = {
-"": SubResource("AnimationLibrary_tpep1")
-}
+[node name="AnimationPlayer" type="AnimationPlayer" parent="." unique_id=363347348]
+libraries/ = SubResource("AnimationLibrary_tpep1")
 "next/闪烁" = &"闪烁"
 
-[node name="Area2D" type="Area2D" parent="."]
+[node name="Area2D" type="Area2D" parent="." unique_id=1165480457]
 gravity_point = true
 gravity_point_unit_distance = 5.0
 gravity_point_center = Vector2(0, 0)
 gravity_direction = Vector2(0, 0)
 gravity = -980.0
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D"]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D" unique_id=938782257]
 shape = SubResource("CircleShape2D_knoct")

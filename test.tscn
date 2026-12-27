@@ -1,0 +1,20 @@
+[gd_scene format=3 uid="uid://cn0nd2e6w2rbq"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_mf4mk"]
+radius = 20.0
+
+[sub_resource type="GDScript" id="GDScript_ail2h"]
+script/source = "@tool
+extends Node2D
+
+func _draw() -> void:
+	draw_circle(Vector2.ZERO, 20, Color.WHITE, true, -1.0, true)
+"
+
+[node name="RigidBody2D" type="RigidBody2D" unique_id=776222497]
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=1142855868]
+shape = SubResource("CircleShape2D_mf4mk")
+
+[node name="Control" type="Node2D" parent="." unique_id=212953460]
+script = SubResource("GDScript_ail2h")

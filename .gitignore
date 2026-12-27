@@ -1,2 +1,8 @@
 # Godot 4+ specific ignores
 .godot/
+
+# C# / editor automatic backups and Android build outputs
+*.csproj.old
+*.csproj.old.*
+*.apk
+*.apk.idsig

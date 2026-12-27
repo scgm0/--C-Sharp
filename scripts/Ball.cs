@@ -43,10 +43,10 @@ public partial class Ball : RigidBody2D {
 				EmitSignal(SignalName.属性事件, (int)设定.属性名.修为上限, Mathf.CeilToInt(修为上限 * 0.1));
 			}
 
-			if (击杀数 % 10 == 0) {
-				EmitSignal(SignalName.属性事件, (int)设定.属性名.寿命, -Mathf.CeilToInt(寿命 * 0.1));
-				EmitSignal(SignalName.属性事件, (int)设定.属性名.修为, -修为 * 0.1);
-			}
+			if (击杀数 % 10 != 0) return;
+			EmitSignal(SignalName.属性事件, (int)设定.属性名.寿命, -Mathf.CeilToInt(寿命 * 0.1));
+			EmitSignal(SignalName.属性事件, (int)设定.属性名.修为, -修为 * 0.1);
+			EmitSignal(SignalName.属性事件, (int)设定.属性名.伤害, 0.1 * 击杀数 * (1.0 + (int)境界 * 0.1));
 		}
 		get => _击杀数;
 	}
@@ -67,7 +67,7 @@ public partial class Ball : RigidBody2D {
 			GetNode<Label>("%境界").Text = 境界.ToString();
 			GetNode<Label>("%境界").AddThemeFontSizeOverride("font_size", 16 + (int)境界 * 2);
 			GetNode<Label>("%境界").AddThemeColorOverride("font_outline_color",
-				new Color((float)((double)境界 / 10.0), (float)((double)境界 / 10.0), (float)((double)境界 / 10.0)));
+				new((float)((double)境界 / 10.0), (float)((double)境界 / 10.0), (float)((double)境界 / 10.0)));
 		}
 		get => _境界;
 	}
@@ -84,24 +84,22 @@ public partial class Ball : RigidBody2D {
 		get => _修为;
 	}
 
-	public double 总修为 {
-		get => 累计修为 + 修为;
-	}
+	public double 总修为 { get => 累计修为 + 修为; }
 
 	public int 寿命 {
 		set {
 			_寿命 = value;
 			GetNode<Label>("%年龄").Text = GlData.GetAgeGroup(年龄, 寿命);
 			if (年龄 < 寿命) return;
-			死($"寿尽而亡");
+			死("寿尽而亡");
 			var cc = GlData.Inherited.Instantiate<传承>();
 			cc.名字 = 名字;
 			cc.身份 = 身份;
-			cc.属性 = new 设定.属性值 {
+			cc.属性 = new() {
 				资质 = 资质 * (1.0 + (int)境界 * 0.1),
 				修为 = 总修为 * 0.25 * (1.0 + (int)境界 * 0.1),
 				生命 = (生命 * 0.5 + 生命上限 * 0.1) * (1.0 + (int)境界 * 0.1),
-				伤害 = 伤害
+				伤害 = 伤害 * (1.0 + (int)境界 * 0.1)
 			};
 			cc.Duration = 寿命 * (1.0 + (int)境界 * 0.2) * 0.5;
 			cc.GlobalPosition = GlobalPosition;
@@ -115,11 +113,11 @@ public partial class Ball : RigidBody2D {
 			_年龄 = value;
 			GetNode<Label>("%年龄").Text = GlData.GetAgeGroup(年龄, 寿命);
 			if (年龄 < 寿命) return;
-			死($"寿尽而亡");
+			死("寿尽而亡");
 			var cc = GlData.Inherited.Instantiate<传承>();
 			cc.名字 = 名字;
 			cc.身份 = 身份;
-			cc.属性 = new 设定.属性值 {
+			cc.属性 = new() {
 				资质 = 资质 * (1.0 + (int)境界 * 0.1),
 				修为 = 总修为 * 0.25 * (1.0 + (int)境界 * 0.1),
 				生命 = (生命 * 0.5 + 生命上限 * 0.1) * (1.0 + (int)境界 * 0.1),
@@ -150,14 +148,37 @@ public partial class Ball : RigidBody2D {
 
 	public override void _Ready() {
 		Body = GetNode<MeshInstance2D>("Body");
+		Body.Modulate = 设定.阵营[身份];
 		GetNode<Label>("%名字").Text = 名字;
+		Name = 名字;
+		BodyEntered += OnBodyEntered;
 	}
 
+	private void OnBodyEntered(Node body) {
+		if (body is Ball 敌人) {
+			if (身份 == 敌人.身份) return;
+			var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
+			var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
+			if (速度 > 敌速) {
+				攻击(敌人);
+				敌人.攻击(this);
+				return;
+			}
 
-	public async void 出生() {
-		Body.Modulate = 设定.阵营[身份];
-		境界 = 设定.境界.武徒;
-				GlData.MainLog(
+			if (速度.Equals(敌速) && (int)境界 > (int)敌人.境界) {
+				攻击(敌人);
+				敌人.攻击(this);
+				return;
+			}
+
+			if (速度.Equals(敌速) && (int)境界 == (int)敌人.境界) {
+				攻击(敌人);
+			}
+		}
+	}
+
+	public void 出生() {
+		/* GlData.MainLog(
 			$"[color={
 				Body.Modulate.ToHtml()
 			}][font_size=21]{
@@ -180,7 +201,7 @@ public partial class Ball : RigidBody2D {
 				资质
 				:F1}】伤害【{
 				伤害
-				:F1}】");
+				:F1}】"); */
 		死亡事件 += 死因 => {
 			var par = GlData.Particles.Instantiate<GpuParticles2D>();
 			par.Emitting = true;
@@ -190,7 +211,7 @@ public partial class Ball : RigidBody2D {
 			AddSibling(par);
 			GlData.MainLog($"[color={Body.Modulate.ToHtml()}][font_size=21]{名字}【{境界}】[/font_size][/color]{死因}：享年{年龄}岁");
 		};
-		
+
 		属性事件 += (name, num) => {
 			if (num == 0) return;
 			AddTip($"{name} {(num > 0 ? $"+{num:F1}" : num):F1}", num < 0);
@@ -198,7 +219,9 @@ public partial class Ball : RigidBody2D {
 				case 设定.属性名.寿命:
 					寿命 += (int)num;
 					break;
-				case 设定.属性名.年龄: break;
+				case 设定.属性名.年龄:
+					年龄 += (int)num;
+					break;
 				case 设定.属性名.生命上限:
 					生命上限 += (int)num;
 					break;
@@ -220,7 +243,7 @@ public partial class Ball : RigidBody2D {
 				default: throw new ArgumentOutOfRangeException(nameof(name), name, null);
 			}
 		};
-		
+
 		AddToGroup("武者");
 	}
 
@@ -232,20 +255,60 @@ public partial class Ball : RigidBody2D {
 			GetTree().CreateTimer(0.4).Timeout += () => _tip0 = true;
 		}
 
-		if (_tip1S.Count > 0 && _tip1) {
-			_tip1 = false;
-			AddChild(_tip1S[0]);
-			_tip1S.RemoveAt(0);
-			GetTree().CreateTimer(0.4).Timeout += () => _tip1 = true;
+		if (_tip1S.Count <= 0 || !_tip1) return;
+		_tip1 = false;
+		AddChild(_tip1S[0]);
+		_tip1S.RemoveAt(0);
+		GetTree().CreateTimer(0.4).Timeout += () => _tip1 = true;
+	}
+
+	private void 过月() { 修为 += 资质; }
+
+	private void 过年() { 年龄 += 1; }
+
+	private void 攻击(Ball 敌人) {
+		var 攻击力 = Mathf.CeilToInt(15 * ((int)境界 * 1.25 + 1.0) * 伤害);
+		var 收获 = Mathf.Min(Mathf.Min(
+				Mathf.Snapped(敌人.修为上限 * 0.05 * (1.0 - (int)境界 * 0.05) * (1.0 + 资质 / (1.0 + (int)境界 * 0.1)), 0.1),
+				攻击力 * (1.0 + 资质 + (int)境界 * 0.1)),
+			敌人.修为上限 * (1.0 + (int)境界 * 0.1) * (敌人.资质 / (int)境界));
+		敌人.EmitSignal(SignalName.属性事件, (int)设定.属性名.生命, -攻击力);
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.修为, 收获);
+		if (敌人.生命 > 0) return;
+
+		敌人.死(this);
+
+		击杀数++;
+
+		var x = 敌人.修为上限 * 0.1;
+
+		if (境界 <= 敌人.境界) {
+			x += 敌人.累计修为 * 0.05;
+			x += GD.RandRange(敌人.修为 * 0.7, 敌人.修为);
+			x *= 1 + (敌人.境界 - 境界) * 0.1;
+			EmitSignal(SignalName.属性事件,
+				(int)设定.属性名.资质,
+				Mathf.Snapped(Mathf.Max(敌人.资质 * 0.75 * (1.0 + (int)敌人.境界 * 0.1), 0.1), 0.1));
+		} else {
+			x += 敌人.累计修为 * 0.05 / (境界 - 敌人.境界 + 1);
+			x += (1 / (double)(境界 - 敌人.境界)) * GD.RandRange(敌人.修为 * 0.5, 敌人.修为 * 0.8);
+			EmitSignal(SignalName.属性事件,
+				(int)设定.属性名.资质,
+				Mathf.Snapped(Mathf.Max(敌人.资质 * 0.5 / (境界 - 敌人.境界 + 1), 0.1), 0.1));
 		}
+
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.修为, Mathf.Snapped(x, 0.1));
 	}
 
-	public void 过月() {
-		修为 += 资质;
-	}
-
-	public void 过年() {
-		年龄 += 1;
+	private void 死(Ball 敌人) {
+		if (敌人 == this) return;
+		死($"被 [color={
+			敌人.Body.Modulate.ToHtml()
+		}][font_size=21]{
+			敌人.名字
+		}【{
+			敌人.境界
+		}】[/font_size][/color]杀死了");
 	}
 
 	public async void 死(string 死因 = "") {
@@ -258,15 +321,17 @@ public partial class Ball : RigidBody2D {
 		SetDeferred("freeze", true);
 		GetNode("CollisionShape2D").SetDeferred("disabled", true);
 		await ToSignal(GetTree().CreateTimer(2), Timer.SignalName.Timeout);
-		// GlData.Singletons.BallReturnPoll(this);
+		// GlData.Instance.BallReturnPoll(this);
 		QueueFree();
 	}
 
-	public void 突破() {
+	private void 突破() {
 		if (已死 || 境界 == 设定.境界.武圣) return;
 		累计修为 += 修为上限;
 		var old修为上限 = 修为上限;
+		RemoveFromGroup(境界.ToString());
 		境界++;
+		AddToGroup(境界.ToString());
 		Mul(this, 设定.属性[境界]);
 		EmitSignal(SignalName.属性事件, (int)设定.属性名.生命, (int)(生命上限 * 0.1));
 		EmitSignal(SignalName.属性事件, (int)设定.属性名.资质, (int)境界 * 0.05);
@@ -297,56 +362,50 @@ public partial class Ball : RigidBody2D {
 				伤害
 				:F1}】");
 		修为 -= old修为上限;
-		AddToGroup(境界.ToString());
-		if (!GlData.境界组.ContainsKey(境界)) {
-			GlData.境界组[境界] = true;
-			var 属性 = new 设定.属性值 {
-				寿命 = (int)(寿命 * 0.2),
-				生命 = (int)(生命上限 * 0.1),
-				资质 = 0.1 + (int)境界 * 0.1,
-				伤害 = 0.1
-			};
-			GlData.MainLog($"[color={
-				Body.Modulate.ToHtml()
-			}][font_size=21]【{
-				名字
-			}】[/font_size][/color]率先突破到[color={
-				Body.Modulate.ToHtml()
-			}][font_size=21]【{
-				境界
-			}】[/font_size][/color]\n寿命 +{
-				属性.寿命
-			} 生命 +{
-				属性.生命
-			} 资质 +{
-				属性.资质
+		if (!GlData.境界组.TryAdd(境界, true)) return;
+		var 属性 = new 设定.属性值 {
+			寿命 = (int)(寿命 * 0.2),
+			生命 = (int)(生命上限 * 0.1),
+			资质 = 0.3 * (1.0 + (int)境界 * 0.1) + (int)境界 * 0.1,
+			伤害 = 0.1 + (int)境界 * 0.02
+		};
+		GlData.MainLog($"[color={
+			Body.Modulate.ToHtml()
+		}][font_size=21]【{
+			名字
+		}】[/font_size][/color]率先突破到[color={
+			Body.Modulate.ToHtml()
+		}][font_size=21]【{
+			境界
+		}】[/font_size][/color]\n寿命 +{
+			属性.寿命
+		} 生命 +{
+			属性.生命
+		} 资质 +{
+			属性.资质
 			:F1} 伤害 +{
-				属性.伤害
+			属性.伤害
 			:F1}",
-				true);
-			if (属性.寿命 != null) EmitSignal(SignalName.属性事件, (int)设定.属性名.寿命, (Variant)属性.寿命);
-			if (属性.生命上限 != null) EmitSignal(SignalName.属性事件, (int)设定.属性名.生命上限, (Variant)属性.生命上限);
-			if (属性.生命 != null) EmitSignal(SignalName.属性事件, (int)设定.属性名.生命, (Variant)属性.生命);
-			if (属性.资质 != null) EmitSignal(SignalName.属性事件, (int)设定.属性名.资质, (Variant)属性.资质);
-			if (属性.伤害 != null) EmitSignal(SignalName.属性事件, (int)设定.属性名.伤害, (Variant)属性.伤害);
+			true);
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.寿命, (Variant)属性.寿命);
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.生命, (Variant)属性.生命);
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.资质, (Variant)属性.资质);
+		EmitSignal(SignalName.属性事件, (int)设定.属性名.伤害, (Variant)属性.伤害);
 
-			var x = $"[color={
-				Body.Modulate.ToHtml()
-			}][font_size=21]【{
-				境界.ToString()
-			}】[/font_size][/color]开道者[color={
-				Body.Modulate.ToHtml()
-			}][font_size=21]【{
-				名字
-			}】[/font_size][/color]";
+		var x = $"[color={
+			Body.Modulate.ToHtml()
+		}][font_size=21]【{
+			境界.ToString()
+		}】[/font_size][/color]开道者[color={
+			Body.Modulate.ToHtml()
+		}][font_size=21]【{
+			名字
+		}】[/font_size][/color]";
 
-			死亡事件 += 死因 => {
-				GlData.MainLog($"{x}{死因}", true);
-			};
-		}
+		死亡事件 += 死因 => { GlData.MainLog($"{x}{死因}", true); };
 	}
 
-	public void AddTip(string text, bool 正负) {
+	private void AddTip(string text, bool 正负) {
 		var tip = GlData.Tip.Instantiate<Tip>();
 		tip.Text = text;
 		tip.正负 = 正负;
@@ -370,7 +429,7 @@ public partial class Ball : RigidBody2D {
 		if (b.资质 != null) a.资质 += (double)b.资质;
 	}
 
-	public static void Mul(Ball a, 设定.属性值 b) {
+	static private void Mul(Ball a, 设定.属性值 b) {
 		if (b.寿命 != null) a.寿命 = (int)(a.寿命 * b.寿命);
 		if (b.年龄 != null) a.年龄 = (int)(a.年龄 * b.年龄);
 		if (b.生命上限 != null) a.生命上限 = (int)(a.生命上限 * b.生命上限);

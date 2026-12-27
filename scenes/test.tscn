@@ -1,16 +1,16 @@
-[gd_scene load_steps=13 format=3 uid="uid://nb5sjtjfkg00"]
+[gd_scene format=3 uid="uid://nb5sjtjfkg00"]
 
-[ext_resource type="Shader" path="res://assets/test.gdshader" id="1_7p0pp"]
-[ext_resource type="Script" path="res://scripts/Test.cs" id="2_fi4xw"]
+[ext_resource type="Shader" uid="uid://cfybn2ham3i8y" path="res://assets/test.gdshader" id="1_7p0pp"]
+[ext_resource type="Script" uid="uid://b6c7pwe2fqcgn" path="res://scripts/Test.cs" id="2_fi4xw"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_rs3xp"]
 seed = 9
 frequency = 0.0915
 
 [sub_resource type="NoiseTexture2D" id="NoiseTexture2D_53qk5"]
-invert = true
 generate_mipmaps = false
 noise = SubResource("FastNoiseLite_rs3xp")
+invert = true
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_6kart"]
 frequency = 1.0
@@ -22,16 +22,16 @@ noise = SubResource("FastNoiseLite_6kart")
 frequency = 0.5785
 
 [sub_resource type="NoiseTexture2D" id="NoiseTexture2D_c0c5i"]
-invert = true
 generate_mipmaps = false
 noise = SubResource("FastNoiseLite_funl3")
+invert = true
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_6kfg1"]
 shader = ExtResource("1_7p0pp")
-shader_parameter/screen_resolution = 1.0
 shader_parameter/iChannel0 = SubResource("NoiseTexture2D_53qk5")
 shader_parameter/iChannel1 = SubResource("NoiseTexture2D_nrb1j")
 shader_parameter/iChannel2 = SubResource("NoiseTexture2D_c0c5i")
+shader_parameter/screen_resolution = 1.0
 
 [sub_resource type="CircleShape2D" id="CircleShape2D_0qe1c"]
 radius = 321.315
@@ -43,11 +43,11 @@ radius = 30.0
 radius = 30.0
 height = 60.0
 
-[node name="Test" type="Node2D"]
+[node name="Test" type="Node2D" unique_id=202685325]
 material = SubResource("ShaderMaterial_6kfg1")
 script = ExtResource("2_fi4xw")
 
-[node name="Area2D" type="Area2D" parent="."]
+[node name="Area2D" type="Area2D" parent="." unique_id=2060682258]
 position = Vector2(608.04, 473.911)
 gravity_space_override = 1
 gravity_point = true
@@ -59,14 +59,14 @@ linear_damp = 0.0
 angular_damp_space_override = 3
 angular_damp = 0.0
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D"]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D" unique_id=511386767]
 shape = SubResource("CircleShape2D_0qe1c")
 
-[node name="RigidBody2D" type="RigidBody2D" parent="."]
+[node name="RigidBody2D" type="RigidBody2D" parent="." unique_id=1717193816]
 position = Vector2(554, 74)
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="RigidBody2D"]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="RigidBody2D" unique_id=1728158396]
 shape = SubResource("CircleShape2D_nlh31")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="RigidBody2D"]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="RigidBody2D" unique_id=1755157482]
 mesh = SubResource("SphereMesh_n61f5")

@@ -1,4 +1,4 @@
-[gd_scene load_steps=3 format=3 uid="uid://w312ja5vk4ju"]
+[gd_scene format=3 uid="uid://w312ja5vk4ju"]
 
 [sub_resource type="CircleShape2D" id="CircleShape2D_s3ook"]
 radius = 30.0
@@ -7,10 +7,10 @@ radius = 30.0
 radius = 30.0
 height = 60.0
 
-[node name="怨鬼" type="RigidBody2D"]
+[node name="怨鬼" type="RigidBody2D" unique_id=1537039937]
 
-[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+[node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=569198597]
 shape = SubResource("CircleShape2D_s3ook")
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="."]
+[node name="MeshInstance2D" type="MeshInstance2D" parent="." unique_id=344804368]
 mesh = SubResource("SphereMesh_yj5er")
