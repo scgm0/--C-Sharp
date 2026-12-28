@@ -24,11 +24,19 @@ public partial class Ball : RigidBody2D {
 	private static readonly StringName TipTimeParam = "tip_time";
 	private static readonly StringName TipStartParam = "start_time";
 	private static readonly StringName TipDirectionParam = "direction";
+	private static readonly StringName GlowFxTimeParam = "fx_time";
+	private static readonly StringName GlowHitStartParam = "hit_start";
 	private static readonly Dictionary<string, Theme> TipThemes = new(4);
 	private static readonly Dictionary<string, Stack<Ball>> Pool = new(4);
 	private static readonly string[] RealmNames = Enum.GetNames<设定.境界>();
+	private static readonly Color TipGainColor = new(0.98f, 0.84f, 0.48f);
+	private static readonly Color TipLifeGainColor = new(0.58f, 0.92f, 0.66f);
+	private static readonly Color TipLossColor = new(1.0f, 0.48f, 0.46f);
 	private static ShaderMaterial _tipMaterial;
+	private static ShaderMaterial _glowMaterial;
+	private static QuadMesh _glowQuad;
 	private static float _tipClock;
+	private const float GlowQuadSize = 84f;
 	private const string TipShaderCode = """
 shader_type canvas_item;
 
@@ -62,9 +70,10 @@ void fragment() {
 	private double _tip0Cooldown;
 	private double _tip1Cooldown;
 
-	private readonly struct TipRequest(string text, bool positive) {
+	private readonly struct TipRequest(string text, bool positive, Color tint) {
 		public readonly string Text = text;
 		public readonly bool Positive = positive;
+		public readonly Color Tint = tint;
 	}
 
 	private sealed class TipEntry {
@@ -72,11 +81,13 @@ void fragment() {
 		public Tween Tween;
 		public bool Positive;
 		public string LastText = "";
+		public Color LastColor;
 	}
 	private readonly List<string> _deathAnnouncements = [with(capacity: 2)];
 	private Label _realmLabel;
 	private Label _ageLabel;
 	private Label _nameLabel;
+	private MeshInstance2D _glow;
 	private ShaderMaterial _healthMaterial;
 	private ShaderMaterial _cultivationMaterial;
 	private CollisionShape2D _collisionShape;
@@ -135,6 +146,9 @@ void fragment() {
 			_realmLabel.AddThemeFontSizeOverride(FontSizeProp, 16 + realm * 2);
 			float tone = (float)(realm / 10.0);
 			_realmLabel.AddThemeColorOverride(FontOutlineColorProp, new Color(tone, tone, tone));
+			if (_glow is not null) {
+				_glow.Scale = Vector2.One * (1.0f + realm * 0.03f);
+			}
 		}
 	}
 
@@ -232,6 +246,7 @@ void fragment() {
 		BodyColor = 设定.阵营[身份];
 		Body.Modulate = BodyColor;
 		_colorHtml = BodyColor.ToHtml();
+		CreateGlow();
 		EnsureVisualNodes();
 		UpdateAgeLabel();
 		_nameLabel.Text = 名字;
@@ -249,24 +264,60 @@ void fragment() {
 		GlData.UnregisterBall(this);
 	}
 
+	private void CreateGlow() {
+		if (_glow is not null) return;
+		_glowQuad ??= new QuadMesh {
+			Size = new Vector2(GlowQuadSize, GlowQuadSize),
+			FlipFaces = true
+		};
+		_glowMaterial ??= new ShaderMaterial {
+			Shader = GD.Load<Shader>("res://assets/glow.gdshader")
+		};
+		_glow = new MeshInstance2D {
+			Name = "Glow",
+			Mesh = _glowQuad,
+			Material = _glowMaterial,
+			ShowBehindParent = true,
+			ZIndex = -2,
+			ZAsRelative = true
+		};
+		Body.AddChild(_glow);
+		_glow.Scale = Vector2.One * (1.0f + (int)境界 * 0.03f);
+	}
+
+	public void PlayGlowPulse() {
+		_glow?.SetInstanceShaderParameter(GlowHitStartParam, _tipClock);
+	}
+
+	private void HitFeedback(Ball 敌人) {
+		var contact = (GlobalPosition + 敌人.GlobalPosition) * 0.5f;
+		var color = BodyColor.Lerp(敌人.BodyColor, 0.5f).Lightened(0.2f);
+		VisualFx.Hit(contact, color);
+		PlayGlowPulse();
+		敌人.PlayGlowPulse();
+	}
+
 	private void OnBodyEntered(Node body) {
 		if (已死 || body is not Ball 敌人 || 敌人.已死) return;
 		if (身份 == 敌人.身份) return;
 		var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
 		var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
 		if (速度 > 敌速) {
+			HitFeedback(敌人);
 			攻击(敌人);
 			敌人.攻击(this);
 			return;
 		}
 
 		if (速度.Equals(敌速) && (int)境界 > (int)敌人.境界) {
+			HitFeedback(敌人);
 			攻击(敌人);
 			敌人.攻击(this);
 			return;
 		}
 
 		if (速度.Equals(敌速) && (int)境界 == (int)敌人.境界) {
+			HitFeedback(敌人);
 			攻击(敌人);
 		}
 	}
@@ -276,6 +327,8 @@ void fragment() {
 		_born = true;
 		GlData.RegisterBall(this);
 		AddToGroup("武者");
+		PlayGlowPulse();
+		VisualFx.Spawn(GlobalPosition, BodyColor);
 	}
 
 	public override void _PhysicsProcess(double delta) {
@@ -363,9 +416,12 @@ void fragment() {
 	}
 
 	private void OnDeath(string 死因) {
+		if (IsInsideTree()) {
+			VisualFx.Death(GlobalPosition, BodyColor);
+		}
 		var par = GlData.Particles.Instantiate<GpuParticles2D>();
 		par.Emitting = true;
-		par.Modulate = BodyColor;
+		par.Modulate = BodyColor.Lightened(0.15f);
 		par.GlobalPosition = GlobalPosition;
 		par.Lifetime *= Engine.TimeScale;
 		AddSibling(par);
@@ -413,6 +469,10 @@ void fragment() {
 
 	private void 突破() {
 		if (已死 || 境界 == 设定.境界.武圣) return;
+		if (IsInsideTree()) {
+			VisualFx.Breakthrough(GlobalPosition, BodyColor);
+			PlayGlowPulse();
+		}
 		累计修为 += 修为上限;
 		var old修为上限 = 修为上限;
 		RemoveFromGroup(RealmName);
@@ -443,20 +503,21 @@ void fragment() {
 		_deathAnnouncements.Add(x);
 	}
 
-	private void AddTip(string text, bool 正负) {
+	private void AddTip(string text, bool 正负, Color tint) {
 		if (已死) return;
 		if (!正负) {
-			_tip0S.Enqueue(new TipRequest(text, false));
+			_tip0S.Enqueue(new TipRequest(text, false, tint));
 		} else {
-			_tip1S.Enqueue(new TipRequest(text, true));
+			_tip1S.Enqueue(new TipRequest(text, true, tint));
 		}
 		SetPhysicsProcess(true);
 	}
 
-	/// <summary>推进所有提示使用的着色器时钟（主循环每帧调用一次）。</summary>
+	/// <summary>推进提示与光晕着色器时钟（主循环每帧调用一次）。</summary>
 	public static void TickTips(double delta) {
 		_tipClock += (float)delta;
 		_tipMaterial?.SetShaderParameter(TipTimeParam, _tipClock);
+		_glowMaterial?.SetShaderParameter(GlowFxTimeParam, _tipClock);
 	}
 
 	public static Ball TakeFromPool(string identity) {
@@ -504,6 +565,7 @@ void fragment() {
 		Body.Modulate = BodyColor;
 		Body.Visible = true;
 		Visible = true;
+		_glow?.SetInstanceShaderParameter(GlowHitStartParam, -100f);
 		Freeze = false;
 		Sleeping = false;
 		AngularVelocity = 0;
@@ -543,7 +605,7 @@ void fragment() {
 	}
 
 	private TipEntry CreateTipEntry(bool positive) {
-		float startY = positive ? 5f : -30f;
+		float startY = positive ? 54f : -76f;
 		var label = new Label {
 			ZIndex = 1,
 			Size = new Vector2(TipBoxWidth, TipBoxHeight),
@@ -574,6 +636,10 @@ void fragment() {
 			entry.LastText = request.Text;
 			entry.Label.Text = request.Text;
 		}
+		if (entry.LastColor != request.Tint) {
+			entry.LastColor = request.Tint;
+			entry.Label.AddThemeColorOverride("font_color", request.Tint);
+		}
 		entry.Label.SetInstanceShaderParameter(TipStartParam, _tipClock);
 		entry.Tween.Stop();
 		entry.Tween.Play();
@@ -582,7 +648,15 @@ void fragment() {
 	/// <summary>直接应用属性变化（避免经 Godot 信号回环调用自身），同时仍向外部发射属性事件信号。</summary>
 	public void 应用属性(设定.属性名 name, double num) {
 		if (num != 0) {
-			AddTip($"{name} {(num > 0 ? $"+{num:F1}" : num):F1}", num < 0);
+			Color tint;
+			if (num < 0) {
+				tint = TipLossColor;
+			} else if (name is 设定.属性名.生命 or 设定.属性名.生命上限 or 设定.属性名.寿命) {
+				tint = TipLifeGainColor;
+			} else {
+				tint = TipGainColor;
+			}
+			AddTip($"{name} {(num > 0 ? $"+{num:F1}" : num):F1}", num < 0, tint);
 			switch (name) {
 				case 设定.属性名.寿命:
 					寿命 += (int)num;

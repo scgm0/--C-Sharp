@@ -118,7 +118,8 @@ bool probe_encoder(const std::string &p_ffmpeg, const std::string &p_encoder, co
 		"-loglevel", "error",
 		"-nostdin",
 		"-f", "lavfi",
-		"-i", "color=c=black:s=64x64:r=30",
+		// HEVC NVENC 要求最小宽度，用 256x256 避免探测误判不可用。
+		"-i", "color=c=black:s=256x256:r=30",
 		"-frames:v", "3",
 		"-c:v", p_encoder
 	};
@@ -139,7 +140,7 @@ bool probe_encoder(const std::string &p_ffmpeg, const std::string &p_encoder, co
 #endif // GDFF_POSIX
 
 // BT.709 有限范围（16..235 / 16..240）RGB → YUV 4:2:0 转换。
-// 预转换可减少管道数据量，并省去 FFmpeg/NVENC 的 swscale 转换。
+// 预转换可减少管道数据量，并省去 FFmpeg/NVENC 的 swscale 矩阵转换。
 inline uint8_t yuv_clamp_u8(int v) {
 	return v < 0 ? uint8_t(0) : (v > 255 ? uint8_t(255) : uint8_t(v));
 }
@@ -227,6 +228,102 @@ void rgb24_region_to_yuv420p(const uint8_t *src, int src_w, int crop_x, int crop
 
 void rgb24_to_yuv420p(const uint8_t *rgb, int w, int h, uint8_t *yuv) {
 	rgb24_region_to_yuv420p(rgb, w, 0, 0, w, h, yuv);
+}
+
+// BT.709 有限范围 10-bit 转换（Y 64..940、Cb/Cr 64..960）。
+// 直接输出 10-bit YUV 可以保留 RGB→YUV 的小数精度，避免先在 8-bit
+// 有限范围里量化再放大造成暗部渐变条带。
+inline uint16_t yuv10_clamp(int v, int lo, int hi) {
+	return static_cast<uint16_t>(v < lo ? lo : (v > hi ? hi : v));
+}
+inline uint16_t yuv10_y(int r, int g, int b) {
+	return yuv10_clamp(64 + ((2993 * r + 10064 * g + 1016 * b + 2048) >> 12), 64, 940);
+}
+inline uint16_t yuv10_u_sum4(int rsum, int gsum, int bsum) {
+	return yuv10_clamp(512 + ((7197 * bsum - 1649 * rsum - 5547 * gsum + 8192) >> 14), 64, 960);
+}
+inline uint16_t yuv10_v_sum4(int rsum, int gsum, int bsum) {
+	return yuv10_clamp(512 + ((7196 * rsum - 6536 * gsum - 660 * bsum + 8192) >> 14), 64, 960);
+}
+inline void put_u16le(uint8_t *p, uint16_t v) {
+	p[0] = static_cast<uint8_t>(v & 0xFF);
+	p[1] = static_cast<uint8_t>(v >> 8);
+}
+
+void rgba8_region_to_yuv420p10le(const uint8_t *src, int src_w, int crop_x, int crop_y, int w, int h, uint8_t *yuv) {
+	uint8_t *yp = yuv;
+	uint8_t *up = yp + static_cast<size_t>(w) * h * 2;
+	uint8_t *vp = up + static_cast<size_t>(w / 2) * (h / 2) * 2;
+	const size_t src_stride = static_cast<size_t>(src_w) * 4;
+	const size_t dst_y_stride = static_cast<size_t>(w) * 2;
+	const size_t dst_uv_stride = static_cast<size_t>(w / 2) * 2;
+	for (int y = 0; y < h; y += 2) {
+		const uint8_t *row0 = src + static_cast<size_t>(crop_y + y) * src_stride + static_cast<size_t>(crop_x) * 4;
+		const uint8_t *row1 = row0 + src_stride;
+		uint8_t *yrow0 = yp + static_cast<size_t>(y) * dst_y_stride;
+		uint8_t *yrow1 = yrow0 + dst_y_stride;
+		uint8_t *urow = up + static_cast<size_t>(y / 2) * dst_uv_stride;
+		uint8_t *vrow = vp + static_cast<size_t>(y / 2) * dst_uv_stride;
+		for (int x = 0; x < w; x += 2) {
+			const uint8_t *p00 = row0 + static_cast<size_t>(x) * 4;
+			const uint8_t *p01 = p00 + 4;
+			const uint8_t *p10 = row1 + static_cast<size_t>(x) * 4;
+			const uint8_t *p11 = p10 + 4;
+			const int r00 = p00[0], g00 = p00[1], b00 = p00[2];
+			const int r01 = p01[0], g01 = p01[1], b01 = p01[2];
+			const int r10 = p10[0], g10 = p10[1], b10 = p10[2];
+			const int r11 = p11[0], g11 = p11[1], b11 = p11[2];
+			put_u16le(yrow0 + x * 2, yuv10_y(r00, g00, b00));
+			put_u16le(yrow0 + (x + 1) * 2, yuv10_y(r01, g01, b01));
+			put_u16le(yrow1 + x * 2, yuv10_y(r10, g10, b10));
+			put_u16le(yrow1 + (x + 1) * 2, yuv10_y(r11, g11, b11));
+			const int rs = r00 + r01 + r10 + r11;
+			const int gs = g00 + g01 + g10 + g11;
+			const int bs = b00 + b01 + b10 + b11;
+			put_u16le(urow + x, yuv10_u_sum4(rs, gs, bs));
+			put_u16le(vrow + x, yuv10_v_sum4(rs, gs, bs));
+		}
+	}
+}
+
+void rgb24_region_to_yuv420p10le(const uint8_t *src, int src_w, int crop_x, int crop_y, int w, int h, uint8_t *yuv) {
+	uint8_t *yp = yuv;
+	uint8_t *up = yp + static_cast<size_t>(w) * h * 2;
+	uint8_t *vp = up + static_cast<size_t>(w / 2) * (h / 2) * 2;
+	const size_t src_stride = static_cast<size_t>(src_w) * 3;
+	const size_t dst_y_stride = static_cast<size_t>(w) * 2;
+	const size_t dst_uv_stride = static_cast<size_t>(w / 2) * 2;
+	for (int y = 0; y < h; y += 2) {
+		const uint8_t *row0 = src + static_cast<size_t>(crop_y + y) * src_stride + static_cast<size_t>(crop_x) * 3;
+		const uint8_t *row1 = row0 + src_stride;
+		uint8_t *yrow0 = yp + static_cast<size_t>(y) * dst_y_stride;
+		uint8_t *yrow1 = yrow0 + dst_y_stride;
+		uint8_t *urow = up + static_cast<size_t>(y / 2) * dst_uv_stride;
+		uint8_t *vrow = vp + static_cast<size_t>(y / 2) * dst_uv_stride;
+		for (int x = 0; x < w; x += 2) {
+			const uint8_t *p00 = row0 + static_cast<size_t>(x) * 3;
+			const uint8_t *p01 = p00 + 3;
+			const uint8_t *p10 = row1 + static_cast<size_t>(x) * 3;
+			const uint8_t *p11 = p10 + 3;
+			const int r00 = p00[0], g00 = p00[1], b00 = p00[2];
+			const int r01 = p01[0], g01 = p01[1], b01 = p01[2];
+			const int r10 = p10[0], g10 = p10[1], b10 = p10[2];
+			const int r11 = p11[0], g11 = p11[1], b11 = p11[2];
+			put_u16le(yrow0 + x * 2, yuv10_y(r00, g00, b00));
+			put_u16le(yrow0 + (x + 1) * 2, yuv10_y(r01, g01, b01));
+			put_u16le(yrow1 + x * 2, yuv10_y(r10, g10, b10));
+			put_u16le(yrow1 + (x + 1) * 2, yuv10_y(r11, g11, b11));
+			const int rs = r00 + r01 + r10 + r11;
+			const int gs = g00 + g01 + g10 + g11;
+			const int bs = b00 + b01 + b10 + b11;
+			put_u16le(urow + x, yuv10_u_sum4(rs, gs, bs));
+			put_u16le(vrow + x, yuv10_v_sum4(rs, gs, bs));
+		}
+	}
+}
+
+void rgb24_to_yuv420p10le(const uint8_t *rgb, int w, int h, uint8_t *yuv) {
+	rgb24_region_to_yuv420p10le(rgb, w, 0, 0, w, h, yuv);
 }
 
 void rgba8_region_to_yuv444p(const uint8_t *src, int src_w, int crop_x, int crop_y, int w, int h, uint8_t *yuv) {
@@ -333,9 +430,12 @@ private:
 	std::string qstr_;
 	std::string gop_str_;
 	std::string fps_str_;
+	std::string maxrate_str_;
+	std::string bufsize_str_;
 	bool mp4_container_ = false;
 	bool use_yuv_ = false;
 	bool use_yuv444_ = false;
+	bool use_hevc10_ = false;
 
 	// 仅主线程访问（写线程 join 后除外）。
 	std::thread writer_thread_;
@@ -400,6 +500,7 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	last_source_height_ = 0;
 	child_exit_status_ = -1;
 	fail_reason_.clear();
+	use_hevc10_ = false;
 
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	String setting_encoder = ps->get_setting("gd_movie_writer/encoder", String("auto"));
@@ -418,6 +519,16 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		ffmpeg_path_ = "ffmpeg";
 	}
 
+	// 峰值码率上限（kbps）：真正决定复杂画面的文件大小和码流上限。
+	int max_bitrate_kbps = int(ps->get_setting("gd_movie_writer/max_bitrate_kbps", 4000));
+	if (max_bitrate_kbps < 500) {
+		max_bitrate_kbps = 500;
+	} else if (max_bitrate_kbps > 100000) {
+		max_bitrate_kbps = 100000;
+	}
+	maxrate_str_ = std::to_string(max_bitrate_kbps) + "k";
+	bufsize_str_ = std::to_string(max_bitrate_kbps * 2) + "k";
+
 	String path = p_base_path;
 	if (path.begins_with("res://") || path.begins_with("user://")) {
 		path = ps->globalize_path(path);
@@ -427,12 +538,25 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	const String extension = path.get_extension().to_lower();
 	const bool mp4_container = extension == "mp4";
 
+	auto choose_auto_encoder = [&]() -> std::string {
+		if (chroma == "444") {
+			return probe_encoder(ffmpeg_path_, "h264_nvenc", "yuv444p", "high444p") ? "h264_nvenc" : "libx264";
+		}
+		if (probe_encoder(ffmpeg_path_, "hevc_nvenc", "p010le", "main10")) {
+			return "hevc_nvenc";
+		}
+		if (probe_encoder(ffmpeg_path_, "h264_nvenc")) {
+			return "h264_nvenc";
+		}
+		return "libx264";
+	};
+
 	std::string requested = to_std_string(setting_encoder);
 	if (requested.empty()) {
 		requested = "auto";
 	}
 	if (requested == "auto") {
-		requested = probe_encoder(ffmpeg_path_, "h264_nvenc") ? "h264_nvenc" : "libx264";
+		requested = choose_auto_encoder();
 	}
 
 	static const char *kKnownEncoders[] = { "h264_nvenc", "hevc_nvenc", "libx264", "libx265" };
@@ -445,7 +569,7 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	if (!known) {
 		UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] unknown encoder '" + requested + "', falling back to auto").c_str()));
-		requested = probe_encoder(ffmpeg_path_, "h264_nvenc") ? "h264_nvenc" : "libx264";
+		requested = choose_auto_encoder();
 	}
 	if (!probe_encoder(ffmpeg_path_, requested)) {
 		const std::string fallback = "libx264";
@@ -459,8 +583,9 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	encoder_name_ = requested;
 
-	// video_quality [0..1] 映射到 10..51（NVENC CQ / x264/x265 CRF）。
-	const int qval = int(std::lround(10.0 + 41.0 * (1.0 - quality)));
+	// video_quality [0..1] 映射到 18..46（NVENC CQ / x264/x265 CRF）；
+	// 1.0 表示高画质但不过度堆码率，0 表示尽量小体积。
+	const int qval = int(std::lround(18.0 + 28.0 * (1.0 - quality)));
 	qstr_ = std::to_string(qval);
 	fps_str_ = std::to_string(fps_);
 	gop_str_ = std::to_string(static_cast<int>(fps_) * 2);
@@ -489,6 +614,8 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	use_yuv_ = even_size;
 	use_yuv444_ = use_444;
+	// 默认 HEVC 10-bit Main10：比 H.264 8-bit 更省码率且减少暗部渐变条带。
+	use_hevc10_ = use_yuv_ && !use_yuv444_ && encoder_name_ == "hevc_nvenc" && probe_encoder(ffmpeg_path_, "hevc_nvenc", "p010le", "main10");
 
 	const Error start_err = _start_ffmpeg(movie_width_, movie_height_);
 	if (start_err != OK) {
@@ -514,7 +641,11 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 	args.push_back("-f");
 	args.push_back("rawvideo");
 	args.push_back("-pixel_format");
-	args.push_back(use_yuv444_ ? "yuv444p" : (use_yuv_ ? "yuv420p" : "rgb24"));
+	if (use_hevc10_) {
+		args.push_back("yuv420p10le");
+	} else {
+		args.push_back(use_yuv444_ ? "yuv444p" : (use_yuv_ ? "yuv420p" : "rgb24"));
+	}
 	args.push_back("-video_size");
 	args.push_back(size_str);
 	args.push_back("-framerate");
@@ -539,23 +670,36 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 	if (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc") {
 		args.push_back("-c:v");
 		args.push_back(encoder_name_);
+		// HEVC 用 p7 + hq tune + fullres 两遍分析；H.264 的 p7 与
+		// 本管线配合会卡住，回退路径用 p6 + hq tune。两者均启用空域 AQ。
 		args.push_back("-preset");
-		args.push_back("p5");
+		args.push_back(encoder_name_ == "hevc_nvenc" ? "p7" : "p6");
+		args.push_back("-tune");
+		args.push_back("hq");
+		if (encoder_name_ == "hevc_nvenc") {
+			args.push_back("-multipass");
+			args.push_back("fullres");
+		}
+		args.push_back("-spatial-aq");
+		args.push_back("1");
+		args.push_back("-aq-strength");
+		args.push_back("10");
 		args.push_back("-rc");
 		args.push_back("vbr");
 		args.push_back("-cq");
 		args.push_back(qstr_);
 		args.push_back("-b:v");
 		args.push_back("0");
-		// 限制峰值码率：复杂场景不产生数十 Mb/s 码流，
-		// 软件解码播放器（如 MPlayer）也能稳定 60 fps 实时播放。
 		args.push_back("-maxrate");
-		args.push_back("12M");
+		args.push_back(maxrate_str_);
 		args.push_back("-bufsize");
-		args.push_back("24M");
+		args.push_back(bufsize_str_);
 		args.push_back("-pix_fmt");
-		args.push_back(use_yuv444_ ? "yuv444p" : "yuv420p");
-		if (encoder_name_ == "h264_nvenc" && use_yuv444_) {
+		args.push_back(use_hevc10_ ? "p010le" : (use_yuv444_ ? "yuv444p" : "yuv420p"));
+		if (use_hevc10_) {
+			args.push_back("-profile:v");
+			args.push_back("main10");
+		} else if (encoder_name_ == "h264_nvenc" && use_yuv444_) {
 			args.push_back("-profile:v");
 			args.push_back("high444p");
 		}
@@ -679,7 +823,7 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 	begin_time_ = std::chrono::steady_clock::now();
 	writer_thread_ = std::thread(&GDFFmpegMovieWriter::_writer_loop, this);
 
-	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=" + encoder_name_ + " q=" + qstr_ + " pix_fmt=" + (use_yuv444_ ? "yuv444p" : "yuv420p") + " pid=" + std::to_string(pid)).c_str()));
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=" + encoder_name_ + " q=" + qstr_ + " pix_fmt=" + (use_hevc10_ ? "p010le" : (use_yuv444_ ? "yuv444p" : "yuv420p")) + " maxrate=" + maxrate_str_ + " pid=" + std::to_string(pid)).c_str()));
 	return OK;
 }
 #endif
@@ -737,9 +881,10 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 	}
 	const uint8_t *src = bytes.ptr();
 	const size_t rgb_size = static_cast<size_t>(movie_width_) * static_cast<size_t>(movie_height_) * 3;
-	const size_t yuv_size = static_cast<size_t>(movie_width_) * static_cast<size_t>(movie_height_) + 2 * static_cast<size_t>(movie_width_ / 2) * static_cast<size_t>(movie_height_ / 2);
+	const size_t yuv_luma_chroma = static_cast<size_t>(movie_width_) * static_cast<size_t>(movie_height_) + 2 * static_cast<size_t>(movie_width_ / 2) * static_cast<size_t>(movie_height_ / 2);
+	const size_t yuv_size = use_hevc10_ ? yuv_luma_chroma * 2 : yuv_luma_chroma;
 	FramePacket packet;
-	packet.rgba.resize((use_yuv_ && !use_yuv444_) ? yuv_size : rgb_size);
+	packet.rgba.resize(use_hevc10_ ? yuv_size : ((use_yuv_ && !use_yuv444_) ? yuv_size : rgb_size));
 	uint8_t *out = packet.rgba.data();
 
 	// 按电影宽高比居中裁剪（与 MovieWriter 基类规则一致）。
@@ -763,6 +908,12 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 					rgba8_region_to_yuv444p(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
 				} else {
 					rgb24_region_to_yuv444p(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
+				}
+			} else if (use_hevc10_) {
+				if (source_format == Image::FORMAT_RGBA8) {
+					rgba8_region_to_yuv420p10le(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
+				} else {
+					rgb24_region_to_yuv420p10le(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
 				}
 			} else if (source_format == Image::FORMAT_RGBA8) {
 				rgba8_region_to_yuv420p(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
@@ -836,6 +987,8 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 		if (use_yuv_) {
 			if (use_yuv444_) {
 				rgb24_to_yuv444p(rgb_tmp.data(), movie_width_, movie_height_, out);
+			} else if (use_hevc10_) {
+				rgb24_to_yuv420p10le(rgb_tmp.data(), movie_width_, movie_height_, out);
 			} else {
 				rgb24_to_yuv420p(rgb_tmp.data(), movie_width_, movie_height_, out);
 			}
@@ -911,6 +1064,8 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 		if (use_yuv_) {
 			if (use_yuv444_) {
 				rgb24_to_yuv444p(rgb_tmp.data(), movie_width_, movie_height_, out);
+			} else if (use_hevc10_) {
+				rgb24_to_yuv420p10le(rgb_tmp.data(), movie_width_, movie_height_, out);
 			} else {
 				rgb24_to_yuv420p(rgb_tmp.data(), movie_width_, movie_height_, out);
 			}

@@ -39,18 +39,15 @@ float circle(vec2 uv, float value)
 
 float mask(vec2 uv, float value)
 {
-	float r = atan(uv.x, uv.y);
-	r = remap(-PI, PI, 0.0, 1.0, r);
-	r = step(r, value * 0.5);
-
-	uv.x = uv.x + 1.0;
-	uv.x = uv.x * -1.0;
-	uv.x += 1.0;
-	float l = atan(uv.x, uv.y);
-	l = remap(-PI, PI, 0.0, 1.0, l);
-	l = step(l, value * 0.5);
-
-	return r + l ;
+	if (value <= 0.0) return 0.0;
+	if (value >= 1.0) return 1.0;
+	float radius = max(length(uv), 0.0001);
+	// 用连续余弦表示与正上方的夹角，避免 atan 在接缝处跳变导致圆环出现缺口；
+	// 0.5 时只画上半个圆，生命/修为环各自旋转后组成上下两个半圆。
+	float angle_cos = -uv.y / radius;
+	float threshold = cos(value * PI);
+	float aa = fwidth(angle_cos) * 1.15 + 0.0005;
+	return smoothstep(threshold - aa, threshold + aa, angle_cos);
 }
 
 void fragment() {

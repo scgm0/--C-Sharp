@@ -59,11 +59,13 @@ public partial class 传承 : Area2D {
 			ball.应用属性(设定.属性名.资质, 属性.资质 ?? 0.0);
 			ball.应用属性(设定.属性名.修为, 属性.修为 ?? 0.0);
 			ball.应用属性(设定.属性名.生命, Mathf.CeilToInt(ball.生命上限 * 0.1 + (属性.生命 ?? 0.0)));
+			VisualFx.Pickup(GlobalPosition, Modulate);
 			DisableAndFree();
 			return;
 		}
 
 		if (身份 != "无") return;
+		VisualFx.Pickup(GlobalPosition, ball.BodyColor);
 		ball.应用属性(设定.属性名.资质, (属性.资质 ?? 0.0) * 0.5);
 		ball.应用属性(设定.属性名.修为, (属性.修为 ?? 0.0) * 0.5);
 		ball.应用属性(设定.属性名.伤害, Mathf.Min(属性.伤害 ?? 0.0, ball.伤害 * (1.0 + (int)ball.境界 * 0.1)));
@@ -95,6 +97,7 @@ public partial class 传承 : Area2D {
 			_meshInstance2D.Modulate = _meshInstance2D.Modulate with { A = 0.5f };
 			_area2D.Gravity = -5;
 			_particles.Emitting = true;
+			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
 			GlData.MainLog($"[color={_meshInstance2D2.Modulate.ToHtml()}][font_size=21]【{名字}】[/font_size][/color]之禁地出世了", true);
 		} else {
 			_area2D.Gravity -= 1;

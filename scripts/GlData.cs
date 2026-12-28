@@ -46,10 +46,10 @@ public static class 设定 {
 	}
 
 	public static readonly Dictionary<string, Color> 阵营 = new() {
-		{ "红", new(/* 0xff2002ff */ 0xff4527ff) },
-		{ "黄", new(0xffff00ff/* 0xffd700ff */) },
-		{ "蓝", new(/* 0x005effff */ 0x00bfffff ) },
-		{ "绿", new(0x00ff00ff/* 0x6bde32ff */) }
+		{ "红", new(0xff5a5fff) },
+		{ "黄", new(0xffd166ff) },
+		{ "蓝", new(0x4cc9f0ff) },
+		{ "绿", new(0x58e07bff) }
 	};
 
 	public static readonly Dictionary<境界, 属性值> 属性 = new(12) {
