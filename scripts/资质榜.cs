@@ -1,20 +1,18 @@
-using System.Linq;
+using System;
 using Godot;
-using Godot.Collections;
 
 namespace 球武道.scripts;
 
-/// <summary>
-/// 资质榜组件
-/// </summary>
+/// <summary>资质榜组件</summary>
 public partial class 资质榜 : VBoxContainer {
-	private Array<Label> _labels;
+	private Label[] _labels = [];
+	private readonly Ball[] _top = new Ball[10];
+	private readonly string[] _lastTexts = new string[10];
+	private readonly Color[] _lastColors = new Color[10];
 
-	/// <summary>
-	/// 初始化
-	/// </summary>
+	/// <summary>初始化</summary>
 	public override void _Ready() {
-		_labels = new() {
+		_labels = [
 			GetNode<Label>("Label1"),
 			GetNode<Label>("Label2"),
 			GetNode<Label>("Label3"),
@@ -25,39 +23,58 @@ public partial class 资质榜 : VBoxContainer {
 			GetNode<Label>("Label8"),
 			GetNode<Label>("Label9"),
 			GetNode<Label>("Label10")
-		};
+		];
 	}
 
-	/// <summary>
-	/// 更新
-	/// </summary>
+	/// <summary>更新</summary>
 	public void 更新() {
-		// 获取武者节点
-		var arr = GetTree().GetNodesInGroup("武者");
-		if (!arr.Any()) {
-			return;
+		var active = GlData.活跃武者;
+		int activeCount = active.Count;
+		if (activeCount == 0) return;
+		int count = 0;
+		for (int i = 0; i < activeCount; i++) {
+			var ball = active[i];
+			int lo = 0, hi = count;
+			while (lo < hi) {
+				int mid = (lo + hi) >> 1;
+				if (CompareBalls(ball, _top[mid]) < 0) hi = mid;
+				else lo = mid + 1;
+			}
+			if (lo >= 10) continue;
+			int limit = count < 10 ? count : 9;
+			for (int j = limit; j > lo; j--) _top[j] = _top[j - 1];
+			_top[lo] = ball;
+			if (count < 10) count++;
 		}
 
-		// 将武者节点按资质降序排序
-		var balls = new Array<Node>(arr.OrderByDescending(a => ((Ball)a).资质).ThenByDescending(a => ((Ball)a).总修为));
-		// 将排序后的节点调整大小
-		balls.Resize(10);
-		// 遍历每一个节点
-		for (var i = 0; i < 10; i++) {
-			// 获取当前节点
+		for (int i = 0; i < 10; i++) {
 			var label = _labels[i];
-			// 获取当前节点的子节点
-			var ball = (Ball)balls[i];
-			// 设置文本颜色
-			label.Modulate = Colors.Black;
-			if (ball == null || ball.已死) {
+			if (i >= count || _top[i].已死) {
+				if (_lastColors[i] != Colors.Black) {
+					label.Modulate = Colors.Black;
+					_lastColors[i] = Colors.Black;
+				}
 				continue;
 			}
 
-			// 设置文本颜色
-			label.Modulate = ball.Body.Modulate;
-			// 设置文本
-			label.Text = $"{ball.名字}：{ball.资质:F1}";
+			var candidate = _top[i];
+			var color = candidate.BodyColor;
+			if (_lastColors[i] != color) {
+				label.Modulate = color;
+				_lastColors[i] = color;
+			}
+
+			string text = $"{candidate.名字}：{candidate.资质:F1}";
+			if (_lastTexts[i] != text) {
+				label.Text = text;
+				_lastTexts[i] = text;
+			}
 		}
+	}
+
+	private static int CompareBalls(Ball a, Ball b) {
+		int aptitude = b.资质.CompareTo(a.资质);
+		if (aptitude != 0) return aptitude;
+		return b.总修为.CompareTo(a.总修为);
 	}
 }

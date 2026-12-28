@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Godot;
 
 namespace 球武道.scripts;
@@ -54,7 +52,7 @@ public static class 设定 {
 		{ "绿", new(0x00ff00ff/* 0x6bde32ff */) }
 	};
 
-	public static readonly Dictionary<境界, 属性值> 属性 = new() {
+	public static readonly Dictionary<境界, 属性值> 属性 = new(12) {
 		{ 境界.武徒, new() { 寿命 = 1.0, 生命上限 = 1.0, 修为上限 = 2.0, 伤害 = 1.0 } },
 		{ 境界.炼精化气, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
 		{ 境界.炼气化神, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
@@ -94,9 +92,10 @@ public partial class GlData : Node {
 		get => Instance._inherited;
 	}
 
-	static private readonly List<Ball> BallPool = new();
+	/// <summary>当前存活的武者，按出生顺序排列（用于高频遍历与榜单排序）。</summary>
+	public static List<Ball> 活跃武者 { get; } = [with(capacity: 256)];
 
-	public static readonly Dictionary<设定.境界, bool> 境界组 = new();
+	public static readonly Dictionary<设定.境界, bool> 境界组 = new(12);
 
 	public static GlData Instance { get; private set; }
 
@@ -118,43 +117,58 @@ public partial class GlData : Node {
 
 	public override void _Input(InputEvent @event) {
 		if (!OS.HasFeature("movie")) {
-			if (Input.IsActionPressed("重启")) {
+			if (@event.IsActionPressed("重启")) {
+				GetTree().Paused = false;
 				GetTree().ChangeSceneToFile("res://scenes/main.tscn");
 			}
 
-			if (Input.IsActionPressed("ui_accept")) {
+			if (@event.IsActionPressed("ui_accept")) {
 				GetTree().Paused = !GetTree().Paused;
 			}
 		}
 
-		if (Input.IsActionPressed("ui_cancel")) {
+		if (@event.IsActionPressed("ui_cancel")) {
 			GetTree().Quit();
 		}
 	}
 
-/*
-	public static Ball BallPush() {
-		Ball ball;
-		if (BallPool.Count < 1) {
-			ball = Ball.Instantiate<Ball>();
-		} else {
-			ball = BallPool[0];
-			BallPool.RemoveAt(0);
-		}
-
-		ball.SetProcess(true);
-		ball.已死 = false;
-		ball.境界 = 设定.境界.武徒;
-		ball.年龄 = 0;
-		ball.SetDeferred("sleeping", false);
-		ball.SetDeferred("freeze", false);
-		ball.GetNode("CollisionShape2D").SetDeferred("disabled", false);
-		return ball;
+	/// <summary>重新开始时清空整局状态（静态字段不会随场景切换自动重置）。</summary>
+	public static void ResetSession() {
+		球武道.scripts.Ball.ClearPool();
+		境界组.Clear();
+		活跃武者.Clear();
 	}
-*/
+
+	public static void RegisterBall(Ball ball) {
+		活跃武者.Add(ball);
+	}
+
+	public static void UnregisterBall(Ball ball) {
+		活跃武者.Remove(ball);
+	}
+
+	/*
+		public static Ball BallPush() {
+			Ball ball;
+			if (BallPool.Count < 1) {
+				ball = Ball.Instantiate<Ball>();
+			} else {
+				ball = BallPool[0];
+				BallPool.RemoveAt(0);
+			}
+
+			ball.SetProcess(true);
+			ball.已死 = false;
+			ball.境界 = 设定.境界.武徒;
+			ball.年龄 = 0;
+			ball.SetDeferred("sleeping", false);
+			ball.SetDeferred("freeze", false);
+			ball.GetNode("CollisionShape2D").SetDeferred("disabled", false);
+			return ball;
+		}
+	*/
 
 	public static void BallReturnPoll(Ball ball) {
-		BallPool.Add(ball);
 		ball.SetProcess(false);
 		ball.修为 = 0.0;
 		ball.修为上限 = 120;
@@ -172,28 +186,70 @@ public partial class GlData : Node {
 	}
 
 	public static string GetGenerateRandomChineseCharacter() {
-		// var unicode = (char)Random.Shared.Next(0x4E00, 0x9FA5 + 1);
-		return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef((char)Random.Shared.Next(0x4E00, 0x9FA5 + 1)), 1).ToString();
+		return ((char)Random.Shared.Next(0x4E00, 0x9FA5 + 1)).ToString();
 	}
 
 	public static string GetAgeGroup(double age, double lifespan) {
-		if (age < 0 || lifespan < 0) {
-			throw new ArgumentException("年龄和寿命不能为负数");
-		}
-
-		if (lifespan == 0) {
-			throw new ArgumentException("寿命不能为零");
-		}
-
-		return (age / lifespan) switch {
+		if (lifespan <= 0 || age >= lifespan) return "已死";
+		if (age <= 0) return "幼年";
+		double ratio = age / lifespan;
+		return ratio switch {
 			< 0.05 => "幼年",
 			< 0.15 => "少年",
 			< 0.4 => "青年",
 			< 0.6 => "中年",
 			< 0.8 => "老年",
-			< 1.0 => "晚年",
-			>= 1.0 => "已死",
-			_ => "幼年"
+			_ => "晚年"
 		};
+	}
+}
+
+/// <summary>可复用的稳定排序缓冲区，避免榜单与结算反复分配 LINQ/Godot 数组。</summary>
+internal sealed class BallRanker {
+	private Ball[] _items = new Ball[64];
+	private Ball[] _temp = new Ball[64];
+
+	public int Count { get; private set; }
+	public ReadOnlySpan<Ball> Span => _items.AsSpan(0, Count);
+
+	public void Load(List<Ball> source) {
+		int count = source.Count;
+		if (count > _items.Length) {
+			int capacity = _items.Length;
+			while (capacity < count) capacity <<= 1;
+			_items = new Ball[capacity];
+			_temp = new Ball[capacity];
+		}
+		source.CopyTo(_items);
+		Count = count;
+	}
+
+	/// <summary>稳定的自底向上归并排序，保持与原 LINQ OrderBy 相同的并列次序。</summary>
+	public void Sort(Comparison<Ball> comparison) {
+		if (Count < 2) return;
+		Ball[] src = _items;
+		Ball[] dst = _temp;
+		int count = Count;
+		for (int width = 1; width < count; width <<= 1) {
+			int step = width << 1;
+			for (int left = 0; left < count; left += step) {
+				int mid = Math.Min(left + width, count);
+				int right = Math.Min(left + step, count);
+				int i = left, j = mid, k = left;
+				while (i < mid && j < right) {
+					if (comparison(src[j], src[i]) < 0) {
+						dst[k++] = src[j++];
+					} else {
+						dst[k++] = src[i++];
+					}
+				}
+				while (i < mid) dst[k++] = src[i++];
+				while (j < right) dst[k++] = src[j++];
+			}
+			(src, dst) = (dst, src);
+		}
+		if (!ReferenceEquals(src, _items)) {
+			Array.Copy(src, _items, count);
+		}
 	}
 }

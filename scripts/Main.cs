@@ -1,18 +1,26 @@
+using System;
 using System.Collections.Generic;
-using System.Linq;
 using Godot;
-using Godot.Collections;
 using Timer = Godot.Timer;
 
 namespace 球武道.scripts;
 
 public partial class Main : Node2D {
-	private bool _t = true;
-	private readonly List<string> _logs = new();
-	private bool _log = true;
-	private readonly List<string> _announcements = new();
+	private static readonly NodePath ModulateAPath = "modulate:a";
+	private static readonly StringName BlinkName = "闪烁";
+	private static readonly StringName FontColorProp = "font_color";
+	private const double LogInterval = 0.05;
+
+	private readonly Queue<string> _logs = new(64);
+	private double _logCooldown;
+	private readonly Queue<string> _announcements = new(16);
 	private bool _announcement = true;
-	
+	private Timer _timerNode;
+	private Label _introLabel;
+	private ColorRect _introRect;
+	private Label _finishLabel;
+	private RigidBody2D _opportunityPoint;
+	private AnimationPlayer[] _spawnAnims = [];
 
 	[Export] public int 限时 = 100;
 
@@ -21,7 +29,6 @@ public partial class Main : Node2D {
 	public RigidBody2D 黄出生点;
 	public RigidBody2D 蓝出生点;
 	public RigidBody2D 绿出生点;
-
 
 	public Label 年月;
 	public RichTextLabel 日志;
@@ -32,18 +39,9 @@ public partial class Main : Node2D {
 	public int 月 = 1;
 	public int 年;
 
-
 	public override void _Ready() {
+		GlData.ResetSession();
 		GlData.Instance.Log += OnSingletonsOnLog;
-		// _thread = new Thread(() => {
-		// 	while (年 <= 限时) {
-		// 		Thread.Sleep(50);
-		// 		CallDeferred("_OnTimerTimeout");
-		// 		if(年 > 限时) return;
-		// 	}
-		// 	
-		// });
-		// Engine.TimeScale = 2.0;
 
 		年月 = GetNode<Label>("%年月");
 		日志 = GetNode<RichTextLabel>("%日志");
@@ -62,91 +60,107 @@ public partial class Main : Node2D {
 		蓝出生点.Modulate = 设定.阵营["蓝"];
 		绿出生点.Modulate = 设定.阵营["绿"];
 
-		GetNode<Label>("CanvasLayer2/ColorRect/Label").Text = $"限时 {限时} 年，修为最高者所在的阵营获胜";
+		_timerNode = GetNode<Timer>("Timer");
+		_introRect = GetNode<ColorRect>("CanvasLayer2/ColorRect");
+		_introLabel = _introRect.GetNode<Label>("Label");
+		_finishLabel = GetNode<Label>("CanvasLayer2/Label");
+		_opportunityPoint = GetNode<RigidBody2D>("%机缘点");
+		_spawnAnims = [
+			红出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
+			黄出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
+			蓝出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
+			绿出生点.GetNode<AnimationPlayer>("AnimationPlayer")
+		];
+
+		_introLabel.Text = $"限时 {限时} 年，修为最高者所在的阵营获胜";
 		var tween = CreateTween();
 		tween.TweenInterval(2);
-		tween.TweenProperty(GetNode<Label>("CanvasLayer2/ColorRect/Label"), "modulate:a", 0, 0.5);
-		tween.TweenCallback(Callable.From(() => {
-			GetNode<ColorRect>("CanvasLayer2/ColorRect").Visible = false;
-			红出生点.Freeze = false;
-			黄出生点.Freeze = false;
-			蓝出生点.Freeze = false;
-			绿出生点.Freeze = false;
-			GetNode<RigidBody2D>("%机缘点").Freeze = false;
-
-			红出生点.GetNode<AnimationPlayer>("AnimationPlayer").Play("闪烁");
-			黄出生点.GetNode<AnimationPlayer>("AnimationPlayer").Play("闪烁");
-			蓝出生点.GetNode<AnimationPlayer>("AnimationPlayer").Play("闪烁");
-			绿出生点.GetNode<AnimationPlayer>("AnimationPlayer").Play("闪烁");
-
-			GetNode<Timer>("Timer").Start();
-			// _thread.Start();
-			地图.AddChild(出生("红", 红出生点.GlobalPosition));
-			地图.AddChild(出生("黄", 黄出生点.GlobalPosition));
-			地图.AddChild(出生("蓝", 蓝出生点.GlobalPosition));
-			地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
-		}));
+		tween.TweenProperty(_introLabel, ModulateAPath, 0, 0.5);
+		tween.TweenCallback(Callable.From(StartGame));
 	}
 
-	public override async void _PhysicsProcess(double delta) {
-		if (_logs.Count > 0 && _log) {
-			_log = false;
-			日志.AppendText(_logs[0]);
-			日志.AppendText("[font_size=6]\n\n[/font_size]");
-			_logs.RemoveAt(0);
-			await ToSignal(GetTree().CreateTimer(0.05), Timer.SignalName.Timeout);
-			_log = true;
+	public override void _ExitTree() {
+		GlData.Instance?.Log -= OnSingletonsOnLog;
+	}
+
+	private void StartGame() {
+		_introRect.Visible = false;
+		红出生点.Freeze = false;
+		黄出生点.Freeze = false;
+		蓝出生点.Freeze = false;
+		绿出生点.Freeze = false;
+		_opportunityPoint.Freeze = false;
+
+		for (int i = 0; i < _spawnAnims.Length; i++) {
+			_spawnAnims[i].Play(BlinkName);
 		}
 
-		if (_announcements.Count <= 0 || !_announcement) return;
-		_announcement = false;
-		公告.Text = _announcements[0];
-		_announcements.RemoveAt(0);
-		var tween = CreateTween();
-		tween.TweenProperty(公告, "modulate:a", 1.0, 0.5);
-		tween.TweenProperty(公告, "modulate:a", 0.0, 0.2).SetDelay(3);
-		tween.TweenCallback(Callable.From(() => _announcement = true));
+		_timerNode.Start();
+		SpawnFour();
 	}
 
-	private async void _OnTimerTimeout() {
+	public override void _Process(double delta) {
+		Ball.TickTips(delta);
+	}
+
+	private void SpawnFour() {
+		SpawnBall("红", 红出生点.GlobalPosition);
+		SpawnBall("黄", 黄出生点.GlobalPosition);
+		SpawnBall("蓝", 蓝出生点.GlobalPosition);
+		SpawnBall("绿", 绿出生点.GlobalPosition);
+	}
+
+	private void SpawnBall(string identity, Vector2 pos) {
+		var ball = 出生(identity, pos);
+		if (ball.GetParent() is null) {
+			地图.AddChild(ball);
+		}
+	}
+
+	public override void _PhysicsProcess(double delta) {
+		if (_logCooldown > 0) _logCooldown -= delta;
+		if (_logs.Count > 0 && _logCooldown <= 0) {
+			日志.AppendText(_logs.Dequeue());
+			日志.AppendText("[font_size=6]\n\n[/font_size]");
+			_logCooldown = LogInterval;
+		}
+
+		if (_announcements.Count == 0 || !_announcement) return;
+		_announcement = false;
+		公告.Text = _announcements.Dequeue();
+		var tween = CreateTween();
+		tween.TweenProperty(公告, ModulateAPath, 1.0, 0.5);
+		tween.TweenProperty(公告, ModulateAPath, 0.0, 0.2).SetDelay(3);
+		tween.TweenCallback(Callable.From(OnAnnouncementFinished));
+	}
+
+	private void OnAnnouncementFinished() {
+		_announcement = true;
+	}
+
+	private void _OnTimerTimeout() {
 		月 += 1;
-		GetTree().CallGroup("武者", "过月");
+		var balls = GlData.活跃武者;
+		int count = balls.Count;
+		for (int i = 0; i < count; i++) {
+			balls[i].过月();
+		}
+
 		if (月 == 13) {
 			月 = 1;
 			年 += 1;
-			GetTree().CallGroup("武者", "过年");
+			for (int i = 0; i < balls.Count; ) {
+				var ball = balls[i];
+				ball.过年();
+				if (i < balls.Count && ReferenceEquals(balls[i], ball)) i++;
+			}
+
 			if (年 % 5 == 0) {
-				地图.AddChild(出生("红", 红出生点.GlobalPosition));
-				地图.AddChild(出生("黄", 黄出生点.GlobalPosition));
-				地图.AddChild(出生("蓝", 蓝出生点.GlobalPosition));
-				地图.AddChild(出生("绿", 绿出生点.GlobalPosition));
+				SpawnFour();
 			}
 
 			if (年 > 限时) {
-				// _t = false;
-				红出生点.GetNode<AnimationPlayer>("AnimationPlayer").Stop();
-				黄出生点.GetNode<AnimationPlayer>("AnimationPlayer").Stop();
-				蓝出生点.GetNode<AnimationPlayer>("AnimationPlayer").Stop();
-				绿出生点.GetNode<AnimationPlayer>("AnimationPlayer").Stop();
-				GetNode<Timer>("Timer").Stop();
-
-				var arr = new Array<Ball>((Array)GetTree().GetNodesInGroup("武者"));
-				var balls = arr.OrderByDescending(a => a.境界).ThenByDescending(a => a.修为 / a.修为上限).ToArray();
-				var one = balls[0];
-				foreach (var ball in balls) {
-					if (ball.身份 != one.身份) {
-						ball.死();
-					} else {
-						ball.Sleeping = true;
-						ball.Freeze = true;
-					}
-				}
-
-				await ToSignal(GetTree().CreateTimer(1.5), Timer.SignalName.Timeout);
-				结束(one);
-				if (!OS.HasFeature("movie")) return;
-				await ToSignal(GetTree().CreateTimer(5), Timer.SignalName.Timeout);
-				GetTree().Quit();
+				StartEndSequence();
 				return;
 			}
 		}
@@ -158,133 +172,94 @@ public partial class Main : Node2D {
 		年月.Text = $"{年}年{月}月";
 	}
 
+	private async void StartEndSequence() {
+		_timerNode.Stop();
+		for (int i = 0; i < _spawnAnims.Length; i++) {
+			_spawnAnims[i].Stop();
+		}
+
+		Ball one = PrepareEnd();
+		if (one is null) return;
+
+		await ToSignal(GetTree().CreateTimer(1.5), Timer.SignalName.Timeout);
+		if (!GodotObject.IsInstanceValid(this)) return;
+		结束(one);
+		if (!OS.HasFeature("movie")) return;
+		await ToSignal(GetTree().CreateTimer(5), Timer.SignalName.Timeout);
+		if (!GodotObject.IsInstanceValid(this)) return;
+		GetTree().Quit();
+	}
+
+	private static Ball PrepareEnd() {
+		var ranker = new BallRanker();
+		ranker.Load(GlData.活跃武者);
+		ranker.Sort(CompareFinalBalls);
+		var sorted = ranker.Span;
+		if (sorted.Length == 0) return null;
+		var one = sorted[0];
+		for (int i = 0; i < sorted.Length; i++) {
+			var ball = sorted[i];
+			if (ball.身份 != one.身份) {
+				ball.死();
+			} else {
+				ball.Sleeping = true;
+				ball.Freeze = true;
+			}
+		}
+		return one;
+	}
+
+	private static int CompareFinalBalls(Ball a, Ball b) {
+		int realm = ((int)b.境界).CompareTo((int)a.境界);
+		if (realm != 0) return realm;
+		double ratioA = a.修为 / a.修为上限;
+		double ratioB = b.修为 / b.修为上限;
+		return ratioB.CompareTo(ratioA);
+	}
+
 	private void 结束(Ball ball) {
-		GetNode<ColorRect>("CanvasLayer2/ColorRect").Visible = true;
-		var label = GetNode<Label>("CanvasLayer2/Label");
-		label.AddThemeColorOverride("font_color", ball.Body.Modulate);
-		label.Text = $"时辰到，{ball.身份}色胜利！\n名字：{
-			ball.名字
-		}\n境界：{
-			ball.境界
-		}\n寿命：{
-			ball.年龄
-		}/{
-			ball.寿命
-		}\n生命：{
-			ball.生命
-		}/{
-			ball.生命上限
-		}\n修为：{
-			ball.修为
-			:F1}/{
-			ball.修为上限
-		}\n资质：{
-			ball.资质
-			:F1}\n伤害：{
-			ball.伤害
-			:F1}\n杀敌：{
-			ball.击杀数
-		}";
+		_introRect.Visible = true;
+		_finishLabel.AddThemeColorOverride(FontColorProp, ball.BodyColor);
+		_finishLabel.Text = $"时辰到，{ball.身份}色胜利！\n名字：{ball.名字}\n境界：{ball.RealmName}\n寿命：{ball.年龄}/{ball.寿命}\n生命：{ball.生命}/{ball.生命上限}\n修为：{ball.修为:F1}/{ball.修为上限}\n资质：{ball.资质:F1}\n伤害：{ball.伤害:F1}\n杀敌：{ball.击杀数}";
 	}
 
 	public static Ball 出生(string 身份, Vector2 pos, Ball ball = null) {
-		ball ??= GlData.Ball.Instantiate<Ball>();
-		ball.GlobalPosition = pos;
-		ball.LinearVelocity = new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
-		ball.名字 = GlData.GetGenerateRandomChineseCharacter();
-		ball.身份 = 身份;
-		ball.境界 = 设定.境界.武徒;
-		ball.年龄 = 0;
+		ball ??= Ball.TakeFromPool(身份);
+		bool reused = ball is not null;
+		if (!reused) {
+			ball = GlData.Ball.Instantiate<Ball>();
+		}
+		string newName = GlData.GetGenerateRandomChineseCharacter();
+		Vector2 velocity = new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
+		if (reused) {
+			ball.ResetForSpawn(newName);
+			ball.GlobalPosition = pos;
+			ball.LinearVelocity = velocity;
+		} else {
+			ball.GlobalPosition = pos;
+			ball.LinearVelocity = velocity;
+			ball.名字 = newName;
+			ball.身份 = 身份;
+			ball.境界 = 设定.境界.武徒;
+			ball.年龄 = 0;
+		}
 		ball.AddToGroup(身份);
-		// ball.AddToGroup("武者");
 		if (ball.IsNodeReady()) {
 			ball.出生();
 		} else {
 			ball.Ready += ball.出生;
 		}
-		/* ball.Ready += () => {
-			GlData.MainLog(
-				$"[color={
-					ball.Body.Modulate.ToHtml()
-				}][font_size=21]{
-					ball.名字
-				}[/font_size][/color] 出生了：境界【{
-					ball.境界
-				}】寿命【{
-					ball.年龄
-				}/{
-					ball.寿命
-				}】生命【{
-					ball.生命
-				}/{
-					ball.生命上限
-				}】修为【{
-					ball.修为
-					:F1}/{
-					ball.修为上限
-				}】资质【{
-					ball.资质
-					:F1}】伤害【{
-					ball.伤害
-					:F1}】");
-			ball.BodyEntered += body => {
-				if (body is Ball 敌人) {
-					if (ball.身份 != 敌人.身份) {
-						var 伤害 = Mathf.CeilToInt(15 * ((int)ball.境界 * 1.25 + 1.0) * ball.伤害);
-						var 敌伤 = Mathf.CeilToInt(15 * ((int)敌人.境界 * 1.25 + 1.0) * 敌人.伤害);
-						var 收获 = Mathf.Snapped(敌人.修为上限 * 0.05 * (1.0 - (int)ball.境界 * 0.05), 0.1);
-
-						敌人.EmitSignal(Ball.SignalName.属性事件, (int)设定.属性名.生命, -伤害);
-						if (ball.生命 > 敌伤 || ball.修为 + 收获 > ball.修为上限) {
-							ball.EmitSignal(Ball.SignalName.属性事件, (int)设定.属性名.修为, 收获);
-						}
-
-						if (敌人.生命 > 0) return;
-						敌人.死($"被 [color={
-							ball.Body.Modulate.ToHtml()
-						}][font_size=21]{
-							ball.名字
-						}【{
-							ball.境界
-						}】[/font_size][/color]杀死了");
-
-						ball.击杀数++;
-
-						var x = 敌人.修为上限 * 0.1;
-						if (ball.境界 <= 敌人.境界) {
-							x += 敌人.累计修为 * 0.05;
-							x += GD.RandRange(敌人.修为 * 0.7, 敌人.修为);
-							x *= 1 + (敌人.境界 - ball.境界) * 0.1;
-							ball.EmitSignal(Ball.SignalName.属性事件,
-								(int)设定.属性名.资质,
-								Mathf.Snapped(Mathf.Max(敌人.资质 * 0.75 * (1.0 + (int)敌人.境界 * 0.1), 0.1), 0.1));
-						} else {
-							x += 敌人.累计修为 * 0.05 / (ball.境界 - 敌人.境界 + 1);
-							x += (1 / (double)(ball.境界 - 敌人.境界)) * GD.RandRange(敌人.修为 * 0.5, 敌人.修为 * 0.8);
-							ball.EmitSignal(Ball.SignalName.属性事件,
-								(int)设定.属性名.资质,
-								Mathf.Snapped(敌人.资质 * 0.5 / (ball.境界 - 敌人.境界 + 1), 0.1));
-						}
-
-						ball.EmitSignal(Ball.SignalName.属性事件, (int)设定.属性名.修为, Mathf.Snapped(x, 0.1));
-					}
-				}
-			};
-		};
-		*/
 		return ball;
 	}
 
 	private void OnSingletonsOnLog(string text) {
-		_logs.Add(text);
-		// 日志.AppendText(text);
-		// 日志.AppendText("[font_size=6]\n\n[/font_size]");
+		_logs.Enqueue(text);
 	}
 
 	private void OnSingletonsOnLog(string text, bool announcement) {
 		if (announcement) {
 			text = $"{年}年{月}月：{text}";
-			_announcements.Add($"[center]{text.Replace("[font_size=21]", "[font_size=61]")}[/center]");
+			_announcements.Enqueue($"[center]{text.Replace("[font_size=21]", "[font_size=61]")}[/center]");
 		}
 
 		OnSingletonsOnLog(text);

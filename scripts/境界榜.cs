@@ -1,14 +1,16 @@
-using System.Linq;
+using System;
 using Godot;
-using Godot.Collections;
 
 namespace 球武道.scripts;
 
 public partial class 境界榜 : VBoxContainer {
-	private Array<Label> _labels;
+	private Label[] _labels = [];
+	private readonly Ball[] _top = new Ball[10];
+	private readonly string[] _lastTexts = new string[10];
+	private readonly Color[] _lastColors = new Color[10];
 
 	public override void _Ready() {
-		_labels = new() {
+		_labels = [
 			GetNode<Label>("Label1"),
 			GetNode<Label>("Label2"),
 			GetNode<Label>("Label3"),
@@ -19,31 +21,59 @@ public partial class 境界榜 : VBoxContainer {
 			GetNode<Label>("Label8"),
 			GetNode<Label>("Label9"),
 			GetNode<Label>("Label10")
-		};
+		];
 	}
 
 	public void 更新() {
-		var arr = GetTree().GetNodesInGroup("武者");
-		if (!arr.Any()) {
-			return;
+		var active = GlData.活跃武者;
+		int activeCount = active.Count;
+		if (activeCount == 0) return;
+		int count = 0;
+		for (int i = 0; i < activeCount; i++) {
+			var ball = active[i];
+			int lo = 0, hi = count;
+			while (lo < hi) {
+				int mid = (lo + hi) >> 1;
+				if (CompareBalls(ball, _top[mid]) < 0) hi = mid;
+				else lo = mid + 1;
+			}
+			if (lo >= 10) continue;
+			int limit = count < 10 ? count : 9;
+			for (int j = limit; j > lo; j--) _top[j] = _top[j - 1];
+			_top[lo] = ball;
+			if (count < 10) count++;
 		}
-		
-		var balls = new Array<Node>(arr.OrderByDescending(a => ((Ball)a).境界).ThenByDescending(a => {
-			if (a is Ball b) return b.修为 / b.修为上限;
-			return 0;
-		}));
-		// var balls = new Array<Node>(arr.OrderByDescending(a => ((Ball)a).境界).ThenBy(a => (Ball)a));
-		balls.Resize(10);
-		for (var i = 0; i < 10; i++) {
+
+		for (int i = 0; i < 10; i++) {
 			var label = _labels[i];
-			var ball = (Ball)balls[i];
-			label.Modulate = Colors.Black;
-			if (ball == null || ball.已死) {
+			if (i >= count || _top[i].已死) {
+				if (_lastColors[i] != Colors.Black) {
+					label.Modulate = Colors.Black;
+					_lastColors[i] = Colors.Black;
+				}
 				continue;
 			}
 
-			label.Modulate = ball.Body.Modulate;
-			label.Text = $"{ball.名字}：{ball.境界}";
+			var candidate = _top[i];
+			var color = candidate.BodyColor;
+			if (_lastColors[i] != color) {
+				label.Modulate = color;
+				_lastColors[i] = color;
+			}
+
+			string text = $"{candidate.名字}：{candidate.RealmName}";
+			if (_lastTexts[i] != text) {
+				label.Text = text;
+				_lastTexts[i] = text;
+			}
 		}
+	}
+
+	private static int CompareBalls(Ball a, Ball b) {
+		int realm = ((int)b.境界).CompareTo((int)a.境界);
+		if (realm != 0) return realm;
+		double ratioA = a.修为 / a.修为上限;
+		double ratioB = b.修为 / b.修为上限;
+		return ratioB.CompareTo(ratioA);
 	}
 }
