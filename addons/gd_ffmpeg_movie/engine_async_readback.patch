@@ -23,7 +23,7 @@ index a610a141df..24323a8932 100644
  }
  
 diff --git a/servers/movie_writer/movie_writer.cpp b/servers/movie_writer/movie_writer.cpp
-index 9c123aaddc..261d6bf75d 100644
+index 9c123aaddc..4ee96719ca 100644
 --- a/servers/movie_writer/movie_writer.cpp
 +++ b/servers/movie_writer/movie_writer.cpp
 @@ -33,13 +33,18 @@
@@ -45,20 +45,36 @@ index 9c123aaddc..261d6bf75d 100644
  
  MovieWriter *MovieWriter::writers[MovieWriter::MAX_WRITERS];
  uint32_t MovieWriter::writer_count = 0;
-@@ -132,6 +137,12 @@ void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String
+@@ -132,6 +137,28 @@ void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String
  	audio_channels = AudioDriverDummy::get_dummy_singleton()->get_channels();
  	audio_mix_buffer.resize(mix_rate * audio_channels / fps);
  
 +	async_readback_checked = false;
 +	async_readback = false;
++	separate_readback = false;
++	separate_setup_done = false;
++	separate_setup_supported = false;
 +	resize_frames = true;
 +	pending_frames.clear();
++	separate_render_meta.clear();
++	{
++		MutexLock lock(separate_mutex);
++		separate_completed.clear();
++	}
++	separate_sync_fallback_count = 0;
 +	async_download_callable = callable_mp(this, &MovieWriter::_on_texture_downloaded);
++#ifdef RD_ENABLED
++	separate_setup_callable = callable_mp(this, &MovieWriter::_separate_setup_on_render_thread);
++	separate_readback_callable = callable_mp(this, &MovieWriter::_separate_readback_on_render_thread);
++	separate_download_callable = callable_mp(this, &MovieWriter::_on_separate_texture_downloaded);
++	separate_flush_callable = callable_mp(this, &MovieWriter::_separate_flush_on_render_thread);
++	separate_fallback_callable = callable_mp(this, &MovieWriter::_separate_sync_fallback_on_render_thread);
++#endif
 +
  	write_begin(movie_size, p_fps, p_base_path);
  }
  
-@@ -148,6 +159,8 @@ void MovieWriter::_bind_methods() {
+@@ -148,6 +175,8 @@ void MovieWriter::_bind_methods() {
  	GDVIRTUAL_BIND(_write_frame, "frame_image", "audio_frame_block")
  	GDVIRTUAL_BIND(_write_end)
  
@@ -67,7 +83,7 @@ index 9c123aaddc..261d6bf75d 100644
  	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/mix_rate", PROPERTY_HINT_RANGE, "8000,192000,1,suffix:Hz"), 48000);
  	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/speaker_mode", PROPERTY_HINT_ENUM, "Stereo,3.1,5.1,7.1"), 0);
  	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "editor/movie_writer/video_quality", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.75);
-@@ -162,6 +175,10 @@ void MovieWriter::_bind_methods() {
+@@ -162,6 +191,10 @@ void MovieWriter::_bind_methods() {
  	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "editor/movie_writer/fps", PROPERTY_HINT_RANGE, "1,300,1,suffix:FPS"), 60);
  }
  
@@ -78,7 +94,7 @@ index 9c123aaddc..261d6bf75d 100644
  void MovieWriter::set_extensions_hint() {
  	RBSet<String> found;
  	for (uint32_t i = 0; i < writer_count; i++) {
-@@ -183,25 +200,10 @@ void MovieWriter::set_extensions_hint() {
+@@ -183,25 +216,10 @@ void MovieWriter::set_extensions_hint() {
  	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "editor/movie_writer/movie_file", PROPERTY_HINT_GLOBAL_SAVE_FILE, ext_hint));
  }
  
@@ -99,7 +115,7 @@ index 9c123aaddc..261d6bf75d 100644
 -	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
 -	RID main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
 -	Ref<Image> vp_tex = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
-+Ref<Image> MovieWriter::_prepare_frame_image(const Ref<Image> &p_image, RID p_main_vp_rid) {
++Ref<Image> MovieWriter::_prepare_frame_image(const Ref<Image> &p_image, bool p_hdr_2d) {
 +	Ref<Image> vp_tex = p_image;
  
 -	if (vp_tex->get_size() != movie_size) {
@@ -107,18 +123,22 @@ index 9c123aaddc..261d6bf75d 100644
  		// Resize the texture to the output resolution if it differs from the current viewport size.
  		// This ensures all frames have the same resolution, as not all video formats and players
  		// support resolution changes during playback.
-@@ -231,13 +233,212 @@ void MovieWriter::add_frame() {
+@@ -231,17 +249,465 @@ void MovieWriter::add_frame() {
  		vp_tex->resize(movie_size.width, movie_size.height, Image::INTERPOLATE_BILINEAR);
  	}
  
 -	if (RenderingServer::get_singleton()->viewport_is_using_hdr_2d(main_vp_rid)) {
-+	if (p_main_vp_rid.is_valid() && RenderingServer::get_singleton()->viewport_is_using_hdr_2d(p_main_vp_rid)) {
++	if (p_hdr_2d) {
  		if (RenderingServer::get_singleton()->get_current_rendering_method() != "gl_compatibility") {
  			vp_tex->linear_to_srgb();
  		}
  		vp_tex->convert(Image::FORMAT_RGBA8);
  	}
  
+-	RenderingServer::get_singleton()->viewport_set_measure_render_time(main_vp_rid, true);
+-	cpu_time += RenderingServer::get_singleton()->viewport_get_measured_render_time_cpu(main_vp_rid);
+-	cpu_time += RenderingServer::get_singleton()->get_frame_setup_time_cpu();
+-	gpu_time += RenderingServer::get_singleton()->viewport_get_measured_render_time_gpu(main_vp_rid);
 +	return vp_tex;
 +}
 +
@@ -133,7 +153,190 @@ index 9c123aaddc..261d6bf75d 100644
 +	}
 +}
 +
-+void MovieWriter::_write_pending_front(RID p_main_vp_rid) {
++#ifdef RD_ENABLED
++void MovieWriter::_initialize_separate_readback() {
++	if (separate_setup_done) {
++		return;
++	}
++	separate_setup_done = true;
++	separate_setup_supported = false;
++
++	// 在渲染线程初始化并检测独立渲染线程下的异步读回是否可用。
++	RenderingServer::get_singleton()->call_on_render_thread(separate_setup_callable);
++	separate_sem.wait();
++
++	if (separate_setup_supported) {
++		separate_readback = true;
++		async_readback = true;
++	}
++}
++
++void MovieWriter::_separate_setup_on_render_thread() {
++	RenderingServer *rs = RenderingServer::get_singleton();
++	RenderingDevice *rd = rs->get_rendering_device();
++	bool supported = false;
++
++	if (rd && rs->get_current_rendering_method() != "gl_compatibility") {
++		RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++		RID main_vp_texture = main_vp_rid.is_valid() ? rs->viewport_get_texture(main_vp_rid) : RID();
++		RID rd_tex = main_vp_texture.is_valid() ? rs->texture_get_rd_texture(main_vp_texture, false) : RID();
++		if (rd_tex.is_valid()) {
++			RenderingDevice::TextureFormat tf = rd->texture_get_format(rd_tex);
++			const bool format_supported = tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM ||
++					tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_SRGB ||
++					tf.format == RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT;
++			supported = format_supported && tf.width > 0 && tf.height > 0;
++		}
++	}
++
++	separate_setup_supported = supported;
++	separate_sem.post();
++}
++
++void MovieWriter::_separate_readback_on_render_thread() {
++	RenderingServer *rs = RenderingServer::get_singleton();
++	RenderingDevice *rd = rs->get_rendering_device();
++	SeparateFrameMeta meta;
++
++	RID main_vp_rid;
++	RID main_vp_texture;
++	RID rd_tex;
++	if (rd && rs->get_current_rendering_method() != "gl_compatibility") {
++		main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++		main_vp_texture = main_vp_rid.is_valid() ? rs->viewport_get_texture(main_vp_rid) : RID();
++		rd_tex = main_vp_texture.is_valid() ? rs->texture_get_rd_texture(main_vp_texture, false) : RID();
++	}
++
++	if (rd && main_vp_rid.is_valid() && main_vp_texture.is_valid() && rd_tex.is_valid()) {
++		rs->viewport_set_measure_render_time(main_vp_rid, true);
++		meta.cpu_time_ms = rs->viewport_get_measured_render_time_cpu(main_vp_rid) + rs->get_frame_setup_time_cpu();
++		meta.gpu_time_ms = rs->viewport_get_measured_render_time_gpu(main_vp_rid);
++		meta.hdr_2d = rs->viewport_is_using_hdr_2d(main_vp_rid);
++
++		RenderingDevice::TextureFormat tf = rd->texture_get_format(rd_tex);
++		Image::Format fmt = Image::FORMAT_MAX;
++		if (tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM || tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_SRGB) {
++			fmt = Image::FORMAT_RGBA8;
++		} else if (tf.format == RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT) {
++			fmt = Image::FORMAT_RGBAH;
++		}
++		if (fmt != Image::FORMAT_MAX && tf.width > 0 && tf.height > 0) {
++			meta.width = tf.width;
++			meta.height = tf.height;
++			meta.format = fmt;
++			meta.valid = true;
++
++			separate_render_meta.push_back(meta);
++			if (rd->texture_get_data_async(rd_tex, 0, separate_download_callable) == OK) {
++				return;
++			}
++			separate_render_meta.remove_at(separate_render_meta.size() - 1);
++			meta.valid = false;
++		}
++	}
++
++	// 提交失败时也回传一条无效记录，保持与主线程中的音频帧一一配对。
++	SeparateCompletedFrame failed;
++	failed.meta = meta;
++	MutexLock lock(separate_mutex);
++	separate_completed.push_back(failed);
++}
++
++void MovieWriter::_on_separate_texture_downloaded(const PackedByteArray &p_data) {
++	if (separate_render_meta.is_empty()) {
++		return;
++	}
++	SeparateCompletedFrame completed;
++	completed.meta = separate_render_meta[0];
++	separate_render_meta.remove_at(0);
++	completed.data = p_data;
++
++	MutexLock lock(separate_mutex);
++	separate_completed.push_back(completed);
++}
++
++void MovieWriter::_drain_separate_completed() {
++	if (!separate_readback) {
++		return;
++	}
++	Vector<SeparateCompletedFrame> completed;
++	{
++		MutexLock lock(separate_mutex);
++		completed = separate_completed.duplicate();
++		separate_completed.clear();
++	}
++	for (int i = 0; i < completed.size(); i++) {
++		const SeparateCompletedFrame &entry = completed[i];
++		int target = -1;
++		for (int j = 0; j < pending_frames.size(); j++) {
++			if (!pending_frames[j].has_data) {
++				target = j;
++				break;
++			}
++		}
++		if (target < 0) {
++			ERR_PRINT("MovieWriter: received a separate-thread frame without a matching pending audio frame.");
++			continue;
++		}
++		PendingFrame &pf = pending_frames.write[target];
++		if (!entry.meta.valid) {
++			pf.has_data = true;
++			pf.image = Ref<Image>();
++			ERR_PRINT("MovieWriter: separate-thread frame readback failed; the frame will be dropped.");
++			continue;
++		}
++		pf.data = entry.data;
++		pf.width = entry.meta.width;
++		pf.height = entry.meta.height;
++		pf.format = entry.meta.format;
++		pf.hdr_2d = entry.meta.hdr_2d;
++		pf.has_data = true;
++		cpu_time += entry.meta.cpu_time_ms;
++		gpu_time += entry.meta.gpu_time_ms;
++	}
++}
++
++void MovieWriter::_separate_flush_on_render_thread() {
++	RenderingServer *rs = RenderingServer::get_singleton();
++	RenderingDevice *rd = rs->get_rendering_device();
++	if (rd) {
++		RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++		RID main_vp_texture = main_vp_rid.is_valid() ? rs->viewport_get_texture(main_vp_rid) : RID();
++		RID rd_tex = main_vp_texture.is_valid() ? rs->texture_get_rd_texture(main_vp_texture, false) : RID();
++		if (rd_tex.is_valid()) {
++			// 冲刷仍在排队的 GPU 拷贝，并触发异步读回回调。
++			rd->texture_get_data(rd_tex, 0);
++		}
++	}
++	separate_sem.post();
++}
++
++void MovieWriter::_separate_sync_fallback_on_render_thread() {
++	RenderingServer *rs = RenderingServer::get_singleton();
++	RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++	RID main_vp_texture = main_vp_rid.is_valid() ? rs->viewport_get_texture(main_vp_rid) : RID();
++	if (main_vp_texture.is_valid()) {
++		const bool hdr_2d = rs->viewport_is_using_hdr_2d(main_vp_rid);
++		for (int i = 0; i < separate_sync_fallback_count; i++) {
++			SeparateCompletedFrame completed;
++			Ref<Image> img = rs->texture_2d_get(main_vp_texture);
++			if (img.is_valid()) {
++				completed.data = img->get_data();
++				completed.meta.width = img->get_width();
++				completed.meta.height = img->get_height();
++				completed.meta.format = img->get_format();
++				completed.meta.hdr_2d = hdr_2d;
++				completed.meta.valid = true;
++			}
++			MutexLock lock(separate_mutex);
++			separate_completed.push_back(completed);
++		}
++	}
++	separate_sem.post();
++}
++#endif // RD_ENABLED
++
++void MovieWriter::_write_pending_front() {
 +	PendingFrame pf = pending_frames[0];
 +	if (!pf.has_data) {
 +		return;
@@ -160,7 +363,7 @@ index 9c123aaddc..261d6bf75d 100644
 +		return;
 +	}
 +
-+	vp_tex = _prepare_frame_image(vp_tex, p_main_vp_rid);
++	vp_tex = _prepare_frame_image(vp_tex, pf.hdr_2d);
 +
 +	uint64_t encoding_start_usec = Time::get_singleton()->get_ticks_usec();
 +	write_frame(vp_tex, pf.audio.ptr());
@@ -175,17 +378,51 @@ index 9c123aaddc..261d6bf75d 100644
 +		return;
 +	}
 +
-+	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++#ifdef RD_ENABLED
++	if (separate_readback) {
++		_drain_separate_completed();
++		RenderingServer *rs = RenderingServer::get_singleton();
++		rs->call_on_render_thread(separate_flush_callable);
++		separate_sem.wait();
++		_drain_separate_completed();
++
++		int missing = 0;
++		for (int i = 0; i < pending_frames.size(); i++) {
++			if (!pending_frames[i].has_data) {
++				missing++;
++			}
++		}
++		if (missing > 0) {
++			separate_sync_fallback_count = missing;
++			rs->call_on_render_thread(separate_fallback_callable);
++			separate_sem.wait();
++			_drain_separate_completed();
++		}
++
++		while (!pending_frames.is_empty()) {
++			if (pending_frames[0].has_data) {
++				_write_pending_front();
++			} else {
++				ERR_PRINT("MovieWriter: dropping a frame whose separate-thread download never completed (viewport is no longer available).");
++				pending_frames.remove_at(0);
++			}
++		}
++		return;
++	}
++#endif
++
++	RenderingServer *rs = RenderingServer::get_singleton();
++	RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
 +	RID main_vp_texture;
 +	if (main_vp_rid.is_valid()) {
-+		main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
++		main_vp_texture = rs->viewport_get_texture(main_vp_rid);
 +	}
 +
 +#ifdef RD_ENABLED
 +	if (async_readback && main_vp_texture.is_valid()) {
-+		RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
++		RenderingDevice *rd = rs->get_rendering_device();
 +		if (rd) {
-+			RID rd_tex = RenderingServer::get_singleton()->texture_get_rd_texture(main_vp_texture, false);
++			RID rd_tex = rs->texture_get_rd_texture(main_vp_texture, false);
 +			if (rd_tex.is_valid()) {
 +				// 强制完成剩余已排队的 GPU 拷贝并触发回调。
 +				rd->texture_get_data(rd_tex, 0);
@@ -197,14 +434,15 @@ index 9c123aaddc..261d6bf75d 100644
 +	while (!pending_frames.is_empty()) {
 +		if (!pending_frames[0].has_data && main_vp_texture.is_valid()) {
 +			WARN_PRINT_ONCE("MovieWriter: asynchronous frame download did not complete; falling back to synchronous readback for the remaining frames.");
-+			Ref<Image> img = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
++			Ref<Image> img = rs->texture_2d_get(main_vp_texture);
 +			if (img.is_valid()) {
 +				pending_frames.write[0].image = img;
++				pending_frames.write[0].hdr_2d = main_vp_rid.is_valid() && rs->viewport_is_using_hdr_2d(main_vp_rid);
 +				pending_frames.write[0].has_data = true;
 +			}
 +		}
 +		if (pending_frames[0].has_data) {
-+			_write_pending_front(main_vp_rid);
++			_write_pending_front();
 +		} else {
 +			ERR_PRINT("MovieWriter: dropping a frame whose asynchronous download never completed (viewport is no longer available).");
 +			pending_frames.remove_at(0);
@@ -230,17 +468,21 @@ index 9c123aaddc..261d6bf75d 100644
 +		main_window->set_title(vformat("MovieWriter: Frame %d (time: %s) - %s", Engine::get_singleton()->get_frames_drawn(), movie_time, project_name));
 +	}
 +
-+	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
-+	RID main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
++	RenderingServer *rs = RenderingServer::get_singleton();
 +
 +	if (!async_readback_checked) {
 +		async_readback_checked = true;
 +#ifdef RD_ENABLED
-+		RenderingServer *rs = RenderingServer::get_singleton();
-+		RenderingDevice *rd = rs->get_rendering_device();
-+		if (rd && !OS::get_singleton()->is_separate_thread_rendering_enabled() && rs->get_current_rendering_method() != "gl_compatibility") {
++		if (OS::get_singleton()->is_separate_thread_rendering_enabled()) {
++			if (rs->get_rendering_device() && rs->get_current_rendering_method() != "gl_compatibility") {
++				_initialize_separate_readback();
++			}
++		} else if (rs->get_rendering_device() && rs->get_current_rendering_method() != "gl_compatibility") {
++			RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++			RID main_vp_texture = rs->viewport_get_texture(main_vp_rid);
++			RenderingDevice *rd = rs->get_rendering_device();
 +			RID rd_tex = rs->texture_get_rd_texture(main_vp_texture, false);
-+			if (rd_tex.is_valid()) {
++			if (rd && rd_tex.is_valid()) {
 +				RenderingDevice::TextureFormat tf = rd->texture_get_format(rd_tex);
 +				const bool supported = tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM ||
 +						tf.format == RenderingDevice::DATA_FORMAT_R8G8B8A8_SRGB ||
@@ -253,11 +495,36 @@ index 9c123aaddc..261d6bf75d 100644
 +#endif
 +	}
 +
++#ifdef RD_ENABLED
++	if (async_readback && separate_readback) {
++		_drain_separate_completed();
++
++		AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
++		PendingFrame pf;
++		pf.audio.resize(audio_mix_buffer.size());
++		if (audio_mix_buffer.size() > 0) {
++			memcpy(pf.audio.ptrw(), audio_mix_buffer.ptr(), audio_mix_buffer.size() * sizeof(int32_t));
++		}
++		pending_frames.push_back(pf);
++
++		// 排在当前帧 RenderingServer::draw() 之后，由渲染线程提交 GPU 异步读回。
++		rs->call_on_render_thread(separate_readback_callable);
++
++		if (!pending_frames.is_empty() && pending_frames[0].has_data) {
++			_write_pending_front();
++		}
++		return;
++	}
++#endif
++
++	RID main_vp_rid = rs->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
++	RID main_vp_texture = rs->viewport_get_texture(main_vp_rid);
++
 +	if (async_readback) {
 +#ifdef RD_ENABLED
-+		RenderingServer *rs = RenderingServer::get_singleton();
 +		RenderingDevice *rd = rs->get_rendering_device();
 +		if (rd) {
++			const bool hdr_2d = rs->viewport_is_using_hdr_2d(main_vp_rid);
 +			rs->viewport_set_measure_render_time(main_vp_rid, true);
 +			cpu_time += rs->viewport_get_measured_render_time_cpu(main_vp_rid);
 +			cpu_time += rs->get_frame_setup_time_cpu();
@@ -266,6 +533,7 @@ index 9c123aaddc..261d6bf75d 100644
 +			AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
 +
 +			PendingFrame pf;
++			pf.hdr_2d = hdr_2d;
 +			pf.audio.resize(audio_mix_buffer.size());
 +			if (audio_mix_buffer.size() > 0) {
 +				memcpy(pf.audio.ptrw(), audio_mix_buffer.ptr(), audio_mix_buffer.size() * sizeof(int32_t));
@@ -306,7 +574,7 @@ index 9c123aaddc..261d6bf75d 100644
 +			}
 +
 +			if (!pending_frames.is_empty() && pending_frames[0].has_data) {
-+				_write_pending_front(main_vp_rid);
++				_write_pending_front();
 +			}
 +			return;
 +		}
@@ -315,13 +583,18 @@ index 9c123aaddc..261d6bf75d 100644
 +		async_readback = false;
 +	}
 +
-+	Ref<Image> vp_tex = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
-+	vp_tex = _prepare_frame_image(vp_tex, main_vp_rid);
++	const bool hdr_2d_sync = main_vp_rid.is_valid() && rs->viewport_is_using_hdr_2d(main_vp_rid);
++	Ref<Image> vp_tex = rs->texture_2d_get(main_vp_texture);
++	vp_tex = _prepare_frame_image(vp_tex, hdr_2d_sync);
 +
- 	RenderingServer::get_singleton()->viewport_set_measure_render_time(main_vp_rid, true);
- 	cpu_time += RenderingServer::get_singleton()->viewport_get_measured_render_time_cpu(main_vp_rid);
- 	cpu_time += RenderingServer::get_singleton()->get_frame_setup_time_cpu();
-@@ -252,6 +453,8 @@ void MovieWriter::add_frame() {
++	rs->viewport_set_measure_render_time(main_vp_rid, true);
++	cpu_time += rs->viewport_get_measured_render_time_cpu(main_vp_rid);
++	cpu_time += rs->get_frame_setup_time_cpu();
++	gpu_time += rs->viewport_get_measured_render_time_gpu(main_vp_rid);
+ 
+ 	AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
+ 
+@@ -252,6 +718,8 @@ void MovieWriter::add_frame() {
  }
  
  void MovieWriter::end() {
@@ -331,10 +604,19 @@ index 9c123aaddc..261d6bf75d 100644
  	write_end();
  	uint64_t encoding_end_usec = Time::get_singleton()->get_ticks_usec();
 diff --git a/servers/movie_writer/movie_writer.h b/servers/movie_writer/movie_writer.h
-index 7f917d84c6..97cf5c2537 100644
+index 7f917d84c6..d0dea4eb52 100644
 --- a/servers/movie_writer/movie_writer.h
 +++ b/servers/movie_writer/movie_writer.h
-@@ -54,6 +54,29 @@ class MovieWriter : public Object {
+@@ -31,6 +31,8 @@
+ #pragma once
+ 
+ #include "core/io/image.h"
++#include "core/os/mutex.h"
++#include "core/os/semaphore.h"
+ #include "core/templates/local_vector.h"
+ #include "servers/audio/audio_server.h" // IWYU pragma: keep. Bind GDVIRTUAL0RC_REQUIRED.
+ #include "servers/audio/audio_server_enums.h"
+@@ -54,6 +56,69 @@ class MovieWriter : public Object {
  
  	LocalVector<int32_t> audio_mix_buffer;
  
@@ -347,24 +629,64 @@ index 7f917d84c6..97cf5c2537 100644
 +		int width = 0;
 +		int height = 0;
 +		Image::Format format = Image::FORMAT_MAX;
++		bool hdr_2d = false;
 +		bool has_data = false;
++	};
++
++	// 独立渲染线程模式下由渲染线程提交异步读回，完成数据经此队列交回主线程。
++	struct SeparateFrameMeta {
++		int width = 0;
++		int height = 0;
++		Image::Format format = Image::FORMAT_MAX;
++		bool hdr_2d = false;
++		bool valid = false;
++		double cpu_time_ms = 0.0;
++		double gpu_time_ms = 0.0;
++	};
++
++	struct SeparateCompletedFrame {
++		PackedByteArray data;
++		SeparateFrameMeta meta;
 +	};
 +
 +	bool async_readback = false;
 +	bool async_readback_checked = false;
++	bool separate_readback = false;
++	bool separate_setup_done = false;
++	bool separate_setup_supported = false;
 +	bool resize_frames = true;
 +	Callable async_download_callable;
++	Callable separate_setup_callable;
++	Callable separate_readback_callable;
++	Callable separate_download_callable;
++	Callable separate_flush_callable;
++	Callable separate_fallback_callable;
 +	Vector<PendingFrame> pending_frames;
 +
-+	Ref<Image> _prepare_frame_image(const Ref<Image> &p_image, RID p_main_vp_rid);
++	// 仅渲染线程访问。
++	Vector<SeparateFrameMeta> separate_render_meta;
++	// 渲染线程写入、主线程读取的完成队列，由 separate_mutex 保护。
++	Vector<SeparateCompletedFrame> separate_completed;
++	mutable Mutex separate_mutex;
++	Semaphore separate_sem;
++	int separate_sync_fallback_count = 0;
++
++	Ref<Image> _prepare_frame_image(const Ref<Image> &p_image, bool p_hdr_2d);
 +	void _on_texture_downloaded(const PackedByteArray &p_data);
-+	void _write_pending_front(RID p_main_vp_rid);
++	void _write_pending_front();
 +	void _flush_pending_frames();
++	void _initialize_separate_readback();
++	void _separate_setup_on_render_thread();
++	void _separate_readback_on_render_thread();
++	void _on_separate_texture_downloaded(const PackedByteArray &p_data);
++	void _drain_separate_completed();
++	void _separate_flush_on_render_thread();
++	void _separate_sync_fallback_on_render_thread();
 +
  	enum {
  		MAX_WRITERS = 8
  	};
-@@ -89,6 +112,12 @@ public:
+@@ -89,6 +154,12 @@ public:
  
  	void begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path);
  	void add_frame();

@@ -235,6 +235,8 @@ public partial class Main : Node2D {
 			ball.ResetForSpawn(newName);
 			ball.GlobalPosition = pos;
 			ball.LinearVelocity = velocity;
+			// 项目启用了物理插值；隐藏过的池化球瞬移后需重置插值，否则首帧会绘制在旧位置。
+			ball.ResetPhysicsInterpolation();
 		} else {
 			ball.GlobalPosition = pos;
 			ball.LinearVelocity = velocity;

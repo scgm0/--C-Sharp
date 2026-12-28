@@ -90,5 +90,6 @@ common/enable_object_picking=false
 [rendering]
 
 renderer/rendering_method="mobile"
+driver/threads/thread_model=2
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/screen_space_aa=2

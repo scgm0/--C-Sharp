@@ -475,15 +475,15 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	child_pid_ = -1;
 	video_write_fd_ = -1;
 	audio_write_fd_ = -1;
-	// 默认优先 4:4:4 色度：游戏文字/发光颜色边缘更锐利；异常或不支持时
-	// 回退 yuv420p，保证兼容性与可录制性。
+	// 默认使用 4:2:0 色度：软件解码器（如 MPlayer）和硬件解码器兼容性最好，
+	// 播放 1080p60 时开销远低于 4:4:4。需要 4:4:4 时显式设置 chroma="444"。
 	const bool even_size = (movie_width_ % 2 == 0) && (movie_height_ % 2 == 0);
 	bool use_444 = false;
-	if (even_size && chroma != "420") {
+	if (even_size && chroma == "444") {
 		const std::string profile = encoder_name_ == "h264_nvenc" ? "high444p" : "";
 		if (probe_encoder(ffmpeg_path_, encoder_name_, "yuv444p", profile)) {
 			use_444 = true;
-		} else if (chroma == "444") {
+		} else {
 			UtilityFunctions::push_warning("[GDFFmpegMovie] 4:4:4 chroma is unavailable for the selected encoder, falling back to 4:2:0");
 		}
 	}
@@ -541,22 +541,18 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 		args.push_back(encoder_name_);
 		args.push_back("-preset");
 		args.push_back("p5");
-		args.push_back("-tune");
-		args.push_back("hq");
 		args.push_back("-rc");
 		args.push_back("vbr");
 		args.push_back("-cq");
 		args.push_back(qstr_);
 		args.push_back("-b:v");
 		args.push_back("0");
-		args.push_back("-multipass");
-		args.push_back("2");
-		args.push_back("-spatial-aq");
-		args.push_back("1");
-		args.push_back("-temporal-aq");
-		args.push_back("1");
-		args.push_back("-aq-strength");
-		args.push_back("8");
+		// 限制峰值码率：复杂场景不产生数十 Mb/s 码流，
+		// 软件解码播放器（如 MPlayer）也能稳定 60 fps 实时播放。
+		args.push_back("-maxrate");
+		args.push_back("12M");
+		args.push_back("-bufsize");
+		args.push_back("24M");
 		args.push_back("-pix_fmt");
 		args.push_back(use_yuv444_ ? "yuv444p" : "yuv420p");
 		if (encoder_name_ == "h264_nvenc" && use_yuv444_) {
