@@ -264,6 +264,7 @@ public partial class Main : Node2D {
 		if (data.Kind == AnnouncementKind.Breakthrough) return true;
 		if (data.Kind == AnnouncementKind.RuinAvatar) return true;
 		if (data.Kind == AnnouncementKind.TabooDeath) return true;
+		if (data.Kind == AnnouncementKind.FounderDeath) return true;
 		if (data.Kind == AnnouncementKind.Death) {
 			for (int i = 0; i < data.Subjects.Count; i++) {
 				if (data.Subjects[i].RealmName == SpecialRealmName) return true;

@@ -701,7 +701,8 @@ public partial class Ball : RigidBody2D {
 				GlData.MainLog(line);
 			}
 			string combined = announceCount == 1 ? parts[0] : string.Join("\n", parts);
-			GlData.Announce(combined, AnnouncementKind.Death, CreateAnnouncementSubject(AnnouncementRole.Victim));
+			// 开道者陨落：独立事件，Main 中按特殊公告聚焦并暂停时间。
+			GlData.Announce($"开道者陨落——{combined}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 		}
 	}
 

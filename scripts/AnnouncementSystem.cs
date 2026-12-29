@@ -11,6 +11,7 @@ public enum AnnouncementKind {
 	RuinDestroyed,
 	RuinAvatar,
 	TabooDeath,
+	FounderDeath,
 	Other
 }
 
