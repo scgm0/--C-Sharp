@@ -40,6 +40,12 @@ oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
 "限时" = 2000
 
+[node name="FocusCamera" type="Camera2D" parent="." unique_id=1162072743]
+position = Vector2(960, 540)
+anchor_mode = 1
+process_callback = 0
+position_smoothing_enabled = false
+
 [node name="StaticBody2D" type="StaticBody2D" parent="." unique_id=839455521]
 collision_layer = 3
 collision_mask = 3
@@ -538,16 +544,20 @@ vertical_alignment = 1
 [node name="公告" type="RichTextLabel" parent="CanvasLayer2" unique_id=1799977535]
 unique_name_in_owner = true
 modulate = Color(1, 1, 1, 0)
-anchors_preset = 14
-anchor_top = 0.5
-anchor_right = 1.0
-anchor_bottom = 0.5
+anchors_preset = 6
+anchor_top = 1.0
+anchor_right = 0.0
+anchor_bottom = 1.0
+offset_left = 46.0
+offset_top = 0.0
+offset_right = 376.0
+offset_bottom = -86.0
 grow_horizontal = 2
-grow_vertical = 2
-theme_override_colors/default_color = Color(1, 1, 1, 1)
-theme_override_colors/font_outline_color = Color(0.286275, 0.286275, 0.286275, 1)
-theme_override_constants/outline_size = 15
-theme_override_font_sizes/normal_font_size = 45
+grow_vertical = 0
+theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.95)
+theme_override_constants/outline_size = 6
+theme_override_font_sizes/normal_font_size = 18
 bbcode_enabled = true
 fit_content = true
 scroll_active = false

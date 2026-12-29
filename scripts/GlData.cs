@@ -45,11 +45,16 @@ public static class 设定 {
 		武圣
 	}
 
+	public const string 禁忌阵营 = "无";
+	public const string 禁忌境界名 = "禁忌";
+
 	public static readonly Dictionary<string, Color> 阵营 = new() {
 		{ "红", new(0xff5a5fff) },
 		{ "黄", new(0xffd166ff) },
 		{ "蓝", new(0x4cc9f0ff) },
-		{ "绿", new(0x58e07bff) }
+		{ "绿", new(0x58e07bff) },
+		// 禁地孕育的禁忌之球归入独立的中性灰色阵营「无」，与所有阵营（包括其他无）互为敌人。
+		{ 禁忌阵营, new(0xb2b6beff) }
 	};
 
 	public static readonly Dictionary<境界, 属性值> 属性 = new(12) {
@@ -70,6 +75,9 @@ public static class 设定 {
 public partial class GlData : Node {
 	[Signal]
 	public delegate void LogEventHandler(string text, bool announcement = false);
+
+	/// <summary>结构化公告事件：包含对象快照，供公告队列与场上标记使用。</summary>
+	public event Action<AnnouncementData> Announcement;
 
 	private PackedScene _ball;
 	private PackedScene _particles;
@@ -116,6 +124,13 @@ public partial class GlData : Node {
 	}
 
 	public override void _Input(InputEvent @event) {
+		if (Main.SpecialTimePauseActive) {
+			if (@event.IsActionPressed("ui_cancel")) {
+				GetTree().Quit();
+			}
+			return;
+		}
+
 		if (!OS.HasFeature("movie")) {
 			if (@event.IsActionPressed("重启")) {
 				GetTree().Paused = false;
@@ -134,9 +149,10 @@ public partial class GlData : Node {
 
 	/// <summary>重新开始时清空整局状态（静态字段不会随场景切换自动重置）。</summary>
 	public static void ResetSession() {
-		球武道.scripts.Ball.ClearPool();
 		境界组.Clear();
 		活跃武者.Clear();
+		AnnouncementRegistry.Clear();
+		Main.SpecialTimePauseActive = false;
 	}
 
 	public static void RegisterBall(Ball ball) {
@@ -147,42 +163,27 @@ public partial class GlData : Node {
 		活跃武者.Remove(ball);
 	}
 
-	/*
-		public static Ball BallPush() {
-			Ball ball;
-			if (BallPool.Count < 1) {
-				ball = Ball.Instantiate<Ball>();
-			} else {
-				ball = BallPool[0];
-				BallPool.RemoveAt(0);
-			}
-
-			ball.SetProcess(true);
-			ball.已死 = false;
-			ball.境界 = 设定.境界.武徒;
-			ball.年龄 = 0;
-			ball.SetDeferred("sleeping", false);
-			ball.SetDeferred("freeze", false);
-			ball.GetNode("CollisionShape2D").SetDeferred("disabled", false);
-			return ball;
+	public static void MainLog(string text, bool announcement = false) {
+		if (announcement) {
+			Announce(text, AnnouncementKind.Other);
+			return;
 		}
-	*/
-
-	public static void BallReturnPoll(Ball ball) {
-		ball.SetProcess(false);
-		ball.修为 = 0.0;
-		ball.修为上限 = 120;
-		ball.生命 = 100;
-		ball.生命上限 = 100;
-		ball.寿命 = 50;
-		ball.年龄 = 0;
-		ball.境界 = 设定.境界.武徒;
-		ball.击杀数 = 0;
-		ball.累计修为 = 0;
+		Instance.EmitSignal(SignalName.Log, text, false);
 	}
 
-	public static void MainLog(string text, bool announcement = false) {
-		Instance.EmitSignal(SignalName.Log, text, announcement);
+	/// <summary>发布一条结构化公告：同时写入右侧江湖纪事日志，并附带对象快照触发公告事件。</summary>
+	public static void Announce(string text, AnnouncementKind kind, params AnnouncementSubjectSnapshot[] subjects) {
+		var data = new AnnouncementData {
+			Kind = kind,
+			PendingText = text
+		};
+		if (subjects is not null) {
+			for (int i = 0; i < subjects.Length; i++) {
+				data.AddSubject(subjects[i]);
+			}
+		}
+		Instance.EmitSignal(SignalName.Log, text, false);
+		Instance.Announcement?.Invoke(data);
 	}
 
 	public static string GetGenerateRandomChineseCharacter() {

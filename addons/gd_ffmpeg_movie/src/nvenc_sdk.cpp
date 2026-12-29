@@ -1,0 +1,517 @@
+#include "nvenc_sdk.h"
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "nvEncodeAPI.h"
+#include "dynlink_cuda.h"
+
+namespace {
+
+void *g_cuda_lib = nullptr;
+void *g_enc_lib = nullptr;
+tcuInit *p_cuInit = nullptr;
+tcuDeviceGetCount *p_cuDeviceGetCount = nullptr;
+tcuDeviceGet *p_cuDeviceGet = nullptr;
+tcuCtxCreate_v2 *p_cuCtxCreate = nullptr;
+tcuCtxDestroy_v2 *p_cuCtxDestroy = nullptr;
+tcuCtxPushCurrent_v2 *p_cuCtxPushCurrent = nullptr;
+tcuCtxPopCurrent_v2 *p_cuCtxPopCurrent = nullptr;
+tcuGetErrorString *p_cuGetErrorString = nullptr;
+NVENCSTATUS(NVENCAPI *p_nvEncCreateInstance)(NV_ENCODE_API_FUNCTION_LIST *) = nullptr;
+
+template <typename T>
+bool load_symbol(void *lib, const char *name, T &out) {
+	out = reinterpret_cast<T>(dlsym(lib, name));
+	return out != nullptr;
+}
+
+bool load_libs(std::string &error) {
+	if (!g_enc_lib) {
+		g_cuda_lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+		if (!g_cuda_lib) {
+			const char *e = dlerror();
+			error = std::string("cannot load libcuda.so.1: ") + (e ? e : "unknown");
+			return false;
+		}
+		if (!load_symbol(g_cuda_lib, "cuInit", p_cuInit) ||
+				!load_symbol(g_cuda_lib, "cuDeviceGetCount", p_cuDeviceGetCount) ||
+				!load_symbol(g_cuda_lib, "cuDeviceGet", p_cuDeviceGet) ||
+				!load_symbol(g_cuda_lib, "cuCtxCreate_v2", p_cuCtxCreate) ||
+				!load_symbol(g_cuda_lib, "cuCtxDestroy_v2", p_cuCtxDestroy) ||
+				!load_symbol(g_cuda_lib, "cuCtxPushCurrent_v2", p_cuCtxPushCurrent) ||
+				!load_symbol(g_cuda_lib, "cuCtxPopCurrent_v2", p_cuCtxPopCurrent) ||
+				!load_symbol(g_cuda_lib, "cuGetErrorString", p_cuGetErrorString)) {
+			error = "libcuda.so.1 is missing required CUDA symbols";
+			return false;
+		}
+		g_enc_lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
+		if (!g_enc_lib) {
+			const char *e = dlerror();
+			error = std::string("cannot load libnvidia-encode.so.1: ") + (e ? e : "unknown");
+			return false;
+		}
+		if (!load_symbol(g_enc_lib, "NvEncodeAPICreateInstance", p_nvEncCreateInstance)) {
+			error = "libnvidia-encode.so.1 is missing NvEncodeAPICreateInstance";
+			return false;
+		}
+	}
+	return true;
+}
+
+const char *cuda_err(CUresult r) {
+	const char *s = nullptr;
+	if (p_cuGetErrorString) {
+		p_cuGetErrorString(r, &s);
+	}
+	return s ? s : "unknown CUDA error";
+}
+
+} // namespace
+
+struct NvencSdkEncoder::Impl {
+	NV_ENCODE_API_FUNCTION_LIST api{};
+	NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session_params{};
+	void *session = nullptr;
+	CUcontext ctx = nullptr;
+	CUdevice device = 0;
+	NV_ENC_CONFIG config{};
+	NV_ENC_INITIALIZE_PARAMS init_params{};
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t fps = 0;
+	uint32_t gop = 0;
+	bool hevc = false;
+	NV_ENC_BUFFER_FORMAT format = NV_ENC_BUFFER_FORMAT_NV12;
+	NV_ENC_INPUT_PTR input_buffers[4] = {};
+	NV_ENC_OUTPUT_PTR bitstream_buffers[4] = {};
+	uint32_t next_index = 0;
+	uint64_t timestamp = 0;
+	bool initialized = false;
+	bool session_created = false;
+	bool api_ready = false;
+
+	struct CtxScope {
+		Impl *self;
+		bool pushed;
+		explicit CtxScope(Impl *p) :
+				self(p), pushed(false) {
+			if (self->ctx && p_cuCtxPushCurrent) {
+				pushed = p_cuCtxPushCurrent(self->ctx) == CUDA_SUCCESS;
+			}
+		}
+		~CtxScope() {
+			if (pushed && p_cuCtxPopCurrent) {
+				CUcontext old = nullptr;
+				p_cuCtxPopCurrent(&old);
+			}
+		}
+	};
+
+	bool push_ctx() {
+		if (!ctx || !p_cuCtxPushCurrent) {
+			return false;
+		}
+		return p_cuCtxPushCurrent(ctx) == CUDA_SUCCESS;
+	}
+
+	void pop_ctx() {
+		if (p_cuCtxPopCurrent) {
+			CUcontext old = nullptr;
+			p_cuCtxPopCurrent(&old);
+		}
+	}
+
+	void release_nvenc_resources() {
+		if (!api_ready) {
+			return;
+		}
+		for (int i = 0; i < 4; i++) {
+			if (input_buffers[i] && api.nvEncDestroyInputBuffer) {
+				api.nvEncDestroyInputBuffer(session, input_buffers[i]);
+				input_buffers[i] = nullptr;
+			}
+			if (bitstream_buffers[i] && api.nvEncDestroyBitstreamBuffer) {
+				api.nvEncDestroyBitstreamBuffer(session, bitstream_buffers[i]);
+				bitstream_buffers[i] = nullptr;
+			}
+		}
+		if (session_created && session && api.nvEncDestroyEncoder) {
+			api.nvEncDestroyEncoder(session);
+		}
+		session = nullptr;
+		session_created = false;
+	}
+
+	bool init_internal(bool p_hevc, uint32_t w, uint32_t h, uint32_t p_fps,
+			const std::string &preset, const std::string &rate_mode,
+			int quality, uint32_t max_bitrate_kbps, std::string &error) {
+		if (w < 64 || h < 64 || (w & 1) || (h & 1)) {
+			error = "NVENC requires even dimensions of at least 64x64";
+			return false;
+		}
+		if (p_fps == 0) {
+			error = "invalid fps";
+			return false;
+		}
+		width = w;
+		height = h;
+		fps = p_fps;
+		gop = fps * 2;
+		hevc = p_hevc;
+		if (!load_libs(error)) {
+			return false;
+		}
+		api = NV_ENCODE_API_FUNCTION_LIST{};
+		api.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+		NVENCSTATUS st = p_nvEncCreateInstance(&api);
+		if (st != NV_ENC_SUCCESS) {
+			error = "NvEncodeAPICreateInstance failed (" + std::to_string((int)st) + ")";
+			return false;
+		}
+		api_ready = true;
+		if (!api.nvEncOpenEncodeSessionEx || !api.nvEncGetEncodePresetConfigEx ||
+				!api.nvEncInitializeEncoder || !api.nvEncCreateInputBuffer ||
+				!api.nvEncLockInputBuffer || !api.nvEncUnlockInputBuffer ||
+				!api.nvEncEncodePicture || !api.nvEncCreateBitstreamBuffer ||
+				!api.nvEncLockBitstream || !api.nvEncUnlockBitstream ||
+				!api.nvEncDestroyInputBuffer || !api.nvEncDestroyBitstreamBuffer ||
+				!api.nvEncDestroyEncoder) {
+			error = "NVENC API function table is incomplete";
+			return false;
+		}
+		CUresult cr = p_cuInit(0);
+		if (cr != CUDA_SUCCESS) {
+			error = std::string("cuInit failed: ") + cuda_err(cr);
+			return false;
+		}
+		int device_count = 0;
+		cr = p_cuDeviceGetCount(&device_count);
+		if (cr != CUDA_SUCCESS || device_count <= 0) {
+			error = "no CUDA device available for NVENC";
+			return false;
+		}
+		cr = p_cuDeviceGet(&device, 0);
+		if (cr != CUDA_SUCCESS) {
+			error = std::string("cuDeviceGet failed: ") + cuda_err(cr);
+			return false;
+		}
+		cr = p_cuCtxCreate(&ctx, 0, device);
+		if (cr != CUDA_SUCCESS) {
+			error = std::string("cuCtxCreate failed: ") + cuda_err(cr);
+			ctx = nullptr;
+			return false;
+		}
+		// 所有编码调用都在同一个写线程完成：创建上下文后保持其 current，
+		// 不要每帧 push/pop（否则驱动会在每帧同步，性能骤降甚至卡住）。
+		if (p_cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
+			error = "failed to make CUDA context current";
+			return false;
+		}
+
+		session_params = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS{};
+		session_params.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+		session_params.apiVersion = NVENCAPI_VERSION;
+		session_params.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+		session_params.device = ctx;
+		st = api.nvEncOpenEncodeSessionEx(&session_params, &session);
+		if (st != NV_ENC_SUCCESS) {
+			error = "nvEncOpenEncodeSessionEx failed (" + std::to_string((int)st) + ")";
+			return false;
+		}
+		session_created = true;
+
+		GUID codec_guid = hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_H264_GUID;
+		GUID preset_guid = NV_ENC_PRESET_P6_GUID;
+		if (preset == "p1") {
+			preset_guid = NV_ENC_PRESET_P1_GUID;
+		} else if (preset == "p2") {
+			preset_guid = NV_ENC_PRESET_P2_GUID;
+		} else if (preset == "p3") {
+			preset_guid = NV_ENC_PRESET_P3_GUID;
+		} else if (preset == "p4") {
+			preset_guid = NV_ENC_PRESET_P4_GUID;
+		} else if (preset == "p5") {
+			preset_guid = NV_ENC_PRESET_P5_GUID;
+		} else if (preset == "p7") {
+			preset_guid = NV_ENC_PRESET_P7_GUID;
+		}
+		NV_ENC_PRESET_CONFIG preset_config{};
+		preset_config.version = NV_ENC_PRESET_CONFIG_VER;
+		preset_config.presetCfg.version = NV_ENC_CONFIG_VER;
+		st = api.nvEncGetEncodePresetConfigEx(session, codec_guid, preset_guid,
+				NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset_config);
+		if (st != NV_ENC_SUCCESS) {
+			error = "nvEncGetEncodePresetConfigEx failed (" + std::to_string((int)st) + ")";
+			return false;
+		}
+		config = preset_config.presetCfg;
+		config.version = NV_ENC_CONFIG_VER;
+		config.frameFieldMode = NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME;
+		config.gopLength = gop;
+		config.frameIntervalP = 1; // 不生成 B 帧，显示顺序与输入一致，可立即取回码流。
+		config.rcParams.enableLookahead = 0;
+		config.rcParams.lookaheadDepth = 0;
+		config.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
+		config.rcParams.enableAQ = 1;
+		config.rcParams.aqStrength = 10;
+		// HEVC + Temporal AQ 在本机驱动会导致 nvEncEncodePicture 直接崩溃；H.264 正常。
+		config.rcParams.enableTemporalAQ = hevc ? 0 : 1;
+		config.rcParams.averageBitRate = 0;
+		config.rcParams.vbvBufferSize = 0;
+		const int q = std::max(0, std::min(51, quality));
+		if (rate_mode == "cqp") {
+			config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
+			config.rcParams.constQP.qpInterP = q;
+			config.rcParams.constQP.qpInterB = q;
+			config.rcParams.constQP.qpIntra = q;
+			config.rcParams.maxBitRate = 0;
+			config.rcParams.targetQuality = 0;
+		} else {
+			config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+			config.rcParams.maxBitRate = max_bitrate_kbps * 1000u;
+			config.rcParams.targetQuality = (uint8_t)q;
+		}
+
+		if (hevc) {
+			format = NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
+			config.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
+			NV_ENC_CONFIG_HEVC &hc = config.encodeCodecConfig.hevcConfig;
+			hc.chromaFormatIDC = 1;
+			hc.inputBitDepth = NV_ENC_BIT_DEPTH_10;
+			hc.outputBitDepth = NV_ENC_BIT_DEPTH_10;
+			hc.idrPeriod = gop;
+			hc.repeatSPSPPS = 1;
+			hc.disableSPSPPS = 0;
+			hc.outputAUD = 1;
+			hc.sliceMode = 0;
+			hc.hevcVUIParameters.videoSignalTypePresentFlag = 1;
+			hc.hevcVUIParameters.videoFullRangeFlag = 0;
+			hc.hevcVUIParameters.colourDescriptionPresentFlag = 1;
+			hc.hevcVUIParameters.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+			hc.hevcVUIParameters.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+			hc.hevcVUIParameters.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+		} else {
+			format = NV_ENC_BUFFER_FORMAT_NV12;
+			config.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+			NV_ENC_CONFIG_H264 &hc = config.encodeCodecConfig.h264Config;
+			hc.chromaFormatIDC = 1;
+			hc.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+			hc.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+			hc.idrPeriod = gop;
+			hc.repeatSPSPPS = 1;
+			hc.disableSPSPPS = 0;
+			hc.outputAUD = 1;
+			hc.h264VUIParameters.videoSignalTypePresentFlag = 1;
+			hc.h264VUIParameters.videoFullRangeFlag = 0;
+			hc.h264VUIParameters.colourDescriptionPresentFlag = 1;
+			hc.h264VUIParameters.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+			hc.h264VUIParameters.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+			hc.h264VUIParameters.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+		}
+
+		init_params = NV_ENC_INITIALIZE_PARAMS{};
+		init_params.version = NV_ENC_INITIALIZE_PARAMS_VER;
+		init_params.encodeGUID = codec_guid;
+		init_params.presetGUID = preset_guid;
+		init_params.encodeWidth = width;
+		init_params.encodeHeight = height;
+		init_params.darWidth = width;
+		init_params.darHeight = height;
+		init_params.frameRateNum = fps;
+		init_params.frameRateDen = 1;
+		init_params.enableEncodeAsync = 0;
+		init_params.enablePTD = 1;
+		init_params.encodeConfig = &config;
+		init_params.tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY;
+		st = api.nvEncInitializeEncoder(session, &init_params);
+		if (st != NV_ENC_SUCCESS) {
+			const char *msg = api.nvEncGetLastErrorString ? api.nvEncGetLastErrorString(session) : nullptr;
+			error = "nvEncInitializeEncoder failed (" + std::to_string((int)st) + ")" +
+					(msg ? std::string(": ") + msg : std::string());
+			return false;
+		}
+		for (int i = 0; i < 4; i++) {
+			NV_ENC_CREATE_INPUT_BUFFER create_input{};
+			create_input.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
+			create_input.width = width;
+			create_input.height = height;
+			create_input.bufferFmt = format;
+			create_input.memoryHeap = NV_ENC_MEMORY_HEAP_SYSMEM_CACHED;
+			st = api.nvEncCreateInputBuffer(session, &create_input);
+			if (st != NV_ENC_SUCCESS) {
+				error = "nvEncCreateInputBuffer failed (" + std::to_string((int)st) + ")";
+				return false;
+			}
+			input_buffers[i] = create_input.inputBuffer;
+
+			NV_ENC_CREATE_BITSTREAM_BUFFER create_bs{};
+			create_bs.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+			st = api.nvEncCreateBitstreamBuffer(session, &create_bs);
+			if (st != NV_ENC_SUCCESS) {
+				error = "nvEncCreateBitstreamBuffer failed (" + std::to_string((int)st) + ")";
+				return false;
+			}
+			bitstream_buffers[i] = create_bs.bitstreamBuffer;
+		}
+		initialized = true;
+		return true;
+	}
+
+	bool drain_one(std::vector<uint8_t> &out) {
+		NV_ENC_LOCK_BITSTREAM lock{};
+		lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+		lock.outputBitstream = bitstream_buffers[next_index];
+		lock.doNotWait = false;
+		NVENCSTATUS st = api.nvEncLockBitstream(session, &lock);
+		if (st != NV_ENC_SUCCESS) {
+			return false;
+		}
+		if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
+			const uint8_t *p = static_cast<const uint8_t *>(lock.bitstreamBufferPtr);
+			out.insert(out.end(), p, p + lock.bitstreamSizeInBytes);
+		}
+		st = api.nvEncUnlockBitstream(session, lock.outputBitstream);
+		return st == NV_ENC_SUCCESS;
+	}
+
+	bool encode_internal(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out) {
+		const size_t row_bytes = static_cast<size_t>(width) * (hevc ? 2 : 1);
+		const size_t expected = hevc ? static_cast<size_t>(width) * height * 3 : static_cast<size_t>(width) * height * 3 / 2;
+		if (bytes != expected) {
+			return false;
+		}
+		NV_ENC_LOCK_INPUT_BUFFER lock_input{};
+		lock_input.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
+		lock_input.inputBuffer = input_buffers[next_index];
+		NVENCSTATUS st = api.nvEncLockInputBuffer(session, &lock_input);
+		if (st != NV_ENC_SUCCESS) {
+			return false;
+		}
+		uint8_t *dst = static_cast<uint8_t *>(lock_input.bufferDataPtr);
+		const uint32_t pitch = lock_input.pitch;
+		if (!dst || pitch < row_bytes) {
+			api.nvEncUnlockInputBuffer(session, input_buffers[next_index]);
+			return false;
+		}
+		for (uint32_t y = 0; y < height; y++) {
+			memcpy(dst + static_cast<size_t>(y) * pitch, data + static_cast<size_t>(y) * row_bytes, row_bytes);
+		}
+		dst += static_cast<size_t>(pitch) * height;
+		const uint8_t *uv_src = data + row_bytes * height;
+		for (uint32_t y = 0; y < height / 2; y++) {
+			memcpy(dst + static_cast<size_t>(y) * pitch, uv_src + static_cast<size_t>(y) * row_bytes, row_bytes);
+		}
+		st = api.nvEncUnlockInputBuffer(session, input_buffers[next_index]);
+		if (st != NV_ENC_SUCCESS) {
+			return false;
+		}
+
+		NV_ENC_PIC_PARAMS pic{};
+		pic.version = NV_ENC_PIC_PARAMS_VER;
+		pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+		pic.inputBuffer = input_buffers[next_index];
+		pic.inputWidth = width;
+		pic.inputHeight = height;
+		pic.inputPitch = static_cast<uint32_t>(row_bytes);
+		pic.outputBitstream = bitstream_buffers[next_index];
+		pic.bufferFmt = format;
+		pic.inputTimeStamp = timestamp;
+		pic.frameIdx = static_cast<uint32_t>(timestamp);
+		timestamp++;
+		st = api.nvEncEncodePicture(session, &pic);
+		if (st != NV_ENC_SUCCESS && st != NV_ENC_ERR_NEED_MORE_INPUT) {
+			return false;
+		}
+		if (st == NV_ENC_SUCCESS) {
+			if (!drain_one(out)) {
+				return false;
+			}
+		}
+		next_index = (next_index + 1) % 4;
+		return true;
+	}
+};
+
+bool nvenc_sdk_is_available() {
+	std::string error;
+	return load_libs(error);
+}
+
+NvencSdkEncoder::NvencSdkEncoder() :
+		impl_(new Impl()) {
+}
+
+NvencSdkEncoder::~NvencSdkEncoder() {
+	Destroy();
+	delete impl_;
+}
+
+bool NvencSdkEncoder::Initialize(bool hevc, uint32_t width, uint32_t height, uint32_t fps,
+		const std::string &preset, const std::string &rate_mode,
+		int quality, uint32_t max_bitrate_kbps, std::string &error) {
+	Destroy();
+	error.clear();
+	bool ok = impl_->init_internal(hevc, width, height, fps, preset, rate_mode, quality, max_bitrate_kbps, error);
+	if (!ok) {
+		Destroy();
+	}
+	return ok;
+}
+
+bool NvencSdkEncoder::Encode(const uint8_t *semiplanar, size_t bytes, std::vector<uint8_t> &out_packet) {
+	out_packet.clear();
+	if (!impl_->initialized) {
+		return false;
+	}
+	return impl_->encode_internal(semiplanar, bytes, out_packet);
+}
+
+bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
+	out_packet.clear();
+	if (!impl_->initialized) {
+		return false;
+	}
+	NV_ENC_PIC_PARAMS pic{};
+	pic.version = NV_ENC_PIC_PARAMS_VER;
+	pic.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+	NVENCSTATUS st = impl_->api.nvEncEncodePicture(impl_->session, &pic);
+	if (st != NV_ENC_SUCCESS && st != NV_ENC_ERR_NEED_MORE_INPUT) {
+		return false;
+	}
+	return true;
+}
+
+void NvencSdkEncoder::Destroy() {
+	if (!impl_) {
+		return;
+	}
+	if (impl_->ctx) {
+		impl_->release_nvenc_resources();
+		if (p_cuCtxDestroy) {
+			p_cuCtxDestroy(impl_->ctx);
+		}
+		impl_->ctx = nullptr;
+	} else if (impl_->api_ready) {
+		impl_->release_nvenc_resources();
+	}
+	impl_->initialized = false;
+	impl_->api_ready = false;
+	impl_->next_index = 0;
+	impl_->timestamp = 0;
+}
+
+bool NvencSdkEncoder::IsHevc() const {
+	return impl_->hevc;
+}
+
+uint32_t NvencSdkEncoder::Width() const {
+	return impl_->width;
+}
+
+uint32_t NvencSdkEncoder::Height() const {
+	return impl_->height;
+}

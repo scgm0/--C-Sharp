@@ -14,11 +14,14 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/variant/vector2i.hpp>
 
+#include "nvenc_sdk.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -98,14 +101,34 @@ bool run_probe(const std::string &p_executable, const std::vector<std::string> &
 				::close(devnull);
 			}
 		}
+		for (int fd = 3; fd < 1024; ++fd) {
+			::close(fd);
+		}
+		sigset_t empty;
+		sigemptyset(&empty);
+		::sigprocmask(SIG_SETMASK, &empty, nullptr);
 		::signal(SIGPIPE, SIG_DFL);
 		::execvp(p_executable.c_str(), argv.data());
 		::_exit(127);
 	}
 	int status = 0;
-	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+	for (;;) {
+		pid_t w = ::waitpid(pid, &status, WNOHANG);
+		if (w == pid) {
+			return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		}
+		if (w < 0 && errno != EINTR) {
+			return false;
+		}
+		if (std::chrono::steady_clock::now() >= deadline) {
+			::kill(pid, SIGKILL);
+			while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+			}
+			return false;
+		}
+		::usleep(5000);
 	}
-	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 bool probe_encoder(const std::string &p_ffmpeg, const std::string &p_encoder, const std::string &p_pix_fmt = "", const std::string &p_profile = "") {
@@ -372,6 +395,60 @@ void rgb24_to_yuv444p(const uint8_t *rgb, int w, int h, uint8_t *yuv) {
 	rgb24_region_to_yuv444p(rgb, w, 0, 0, w, h, yuv);
 }
 
+// 将平面 YUV420（8bit yuv420p / 10bit yuv420p10le）转为 NVENC 输入队列所需的
+// 半平面 NV12 / P010。10bit 时平面数据为低位对齐的 10bit 样本，P010 需左移 6 位。
+bool planar_to_semiplanar(const std::vector<uint8_t> &planar, int w, int h, bool ten_bit, std::vector<uint8_t> &out) {
+	if (w <= 0 || h <= 0 || (w & 1) || (h & 1)) {
+		return false;
+	}
+	const size_t bpp = ten_bit ? 2 : 1;
+	const size_t y_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * bpp;
+	const size_t uv_bytes = y_bytes / 2;
+	if (planar.size() != y_bytes + uv_bytes) {
+		return false;
+	}
+	out.resize(y_bytes + uv_bytes);
+	if (ten_bit) {
+		// 平面 10-bit 样本为低位对齐，P010 的 Y/UV 都必须是 16-bit 字的高 10 位（左移 6）。
+		const uint16_t *y_src = reinterpret_cast<const uint16_t *>(planar.data());
+		uint16_t *y_dst = reinterpret_cast<uint16_t *>(out.data());
+		const size_t y_count = static_cast<size_t>(w) * static_cast<size_t>(h);
+		for (size_t i = 0; i < y_count; ++i) {
+			y_dst[i] = static_cast<uint16_t>(y_src[i] << 6);
+		}
+	} else {
+		memcpy(out.data(), planar.data(), y_bytes);
+	}
+	const uint8_t *u_src = planar.data() + y_bytes;
+	const uint8_t *v_src = u_src + y_bytes / 4;
+	const size_t row_bytes = static_cast<size_t>(w) * bpp;
+	uint8_t *uv_dst = out.data() + y_bytes;
+	const int half_w = w / 2;
+	const int half_h = h / 2;
+	if (ten_bit) {
+		for (int y = 0; y < half_h; ++y) {
+			const uint16_t *u_row = reinterpret_cast<const uint16_t *>(u_src) + static_cast<size_t>(y) * half_w;
+			const uint16_t *v_row = reinterpret_cast<const uint16_t *>(v_src) + static_cast<size_t>(y) * half_w;
+			uint16_t *d_row = reinterpret_cast<uint16_t *>(uv_dst + static_cast<size_t>(y) * row_bytes);
+			for (int x = 0; x < half_w; ++x) {
+				d_row[x * 2 + 0] = static_cast<uint16_t>(u_row[x] << 6);
+				d_row[x * 2 + 1] = static_cast<uint16_t>(v_row[x] << 6);
+			}
+		}
+	} else {
+		for (int y = 0; y < half_h; ++y) {
+			const uint8_t *u_row = u_src + static_cast<size_t>(y) * half_w;
+			const uint8_t *v_row = v_src + static_cast<size_t>(y) * half_w;
+			uint8_t *d_row = uv_dst + static_cast<size_t>(y) * row_bytes;
+			for (int x = 0; x < half_w; ++x) {
+				d_row[x * 2 + 0] = u_row[x];
+				d_row[x * 2 + 1] = v_row[x];
+			}
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 class GDFFmpegMovieWriter : public MovieWriter {
@@ -409,6 +486,8 @@ private:
 #if GDFF_POSIX
 	void _writer_loop();
 	Error _start_ffmpeg(int p_input_width, int p_input_height);
+	Error _start_sdk_temp_files();
+	int _mux_sdk_temp_files();
 	void _fail_locked(const std::string &p_reason) {
 		if (!failed_) {
 			failed_ = true;
@@ -436,6 +515,15 @@ private:
 	bool use_yuv_ = false;
 	bool use_yuv444_ = false;
 	bool use_hevc10_ = false;
+	bool sdk_mode_ = false;
+	bool sdk_hevc_ = false;
+	bool sdk_initialized_ = false;
+	int max_bitrate_kbps_ = 8000;
+	NvencSdkEncoder *sdk_encoder_ = nullptr;
+	std::vector<uint8_t> sdk_semiplanar_;
+	std::string sdk_video_tmp_;
+	std::string sdk_audio_tmp_;
+	uint64_t sdk_mux_usec_ = 0;
 
 	// 仅主线程访问（写线程 join 后除外）。
 	std::thread writer_thread_;
@@ -501,6 +589,14 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	child_exit_status_ = -1;
 	fail_reason_.clear();
 	use_hevc10_ = false;
+	sdk_mode_ = false;
+	sdk_hevc_ = false;
+	sdk_initialized_ = false;
+	sdk_mux_usec_ = 0;
+	if (sdk_encoder_ != nullptr) {
+		delete sdk_encoder_;
+		sdk_encoder_ = nullptr;
+	}
 
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	String setting_encoder = ps->get_setting("gd_movie_writer/encoder", String("auto"));
@@ -520,12 +616,15 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 
 	// 峰值码率上限（kbps）：真正决定复杂画面的文件大小和码流上限。
-	int max_bitrate_kbps = int(ps->get_setting("gd_movie_writer/max_bitrate_kbps", 4000));
+	// 默认 8000 kbps：提高复杂画面/暗部/文字清晰度（较 2600/3000 码率显著提升）；
+	// 需要更小体积时可在项目设置中下调到 3000~6000。
+	int max_bitrate_kbps = int(ps->get_setting("gd_movie_writer/max_bitrate_kbps", 8000));
 	if (max_bitrate_kbps < 500) {
 		max_bitrate_kbps = 500;
 	} else if (max_bitrate_kbps > 100000) {
 		max_bitrate_kbps = 100000;
 	}
+	max_bitrate_kbps_ = max_bitrate_kbps;
 	maxrate_str_ = std::to_string(max_bitrate_kbps) + "k";
 	bufsize_str_ = std::to_string(max_bitrate_kbps * 2) + "k";
 
@@ -542,11 +641,14 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		if (chroma == "444") {
 			return probe_encoder(ffmpeg_path_, "h264_nvenc", "yuv444p", "high444p") ? "h264_nvenc" : "libx264";
 		}
-		if (probe_encoder(ffmpeg_path_, "hevc_nvenc", "p010le", "main10")) {
+		// 默认优先直连 NVENC SDK 的 hevc_nvenc（HEVC Main10）：速度/画质/体积最优，
+		// 且 SDK 直连已避开 FFmpeg hevc_nvenc 的初始化死锁。
+		if (nvenc_sdk_is_available()) {
 			return "hevc_nvenc";
 		}
-		if (probe_encoder(ffmpeg_path_, "h264_nvenc")) {
-			return "h264_nvenc";
+		// 无可用 NVIDIA NVENC SDK 时回退 Intel QSV 的 HEVC Main10。
+		if (probe_encoder(ffmpeg_path_, "hevc_qsv", "p010le", "main10")) {
+			return "hevc_qsv";
 		}
 		return "libx264";
 	};
@@ -559,7 +661,7 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		requested = choose_auto_encoder();
 	}
 
-	static const char *kKnownEncoders[] = { "h264_nvenc", "hevc_nvenc", "libx264", "libx265" };
+	static const char *kKnownEncoders[] = { "h264_nvenc", "hevc_nvenc", "hevc_qsv", "libx264", "libx265" };
 	bool known = false;
 	for (const char *k : kKnownEncoders) {
 		if (requested == k) {
@@ -571,7 +673,14 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] unknown encoder '" + requested + "', falling back to auto").c_str()));
 		requested = choose_auto_encoder();
 	}
-	if (!probe_encoder(ffmpeg_path_, requested)) {
+	const bool sdk_candidate = chroma != "444" && (requested == "h264_nvenc" || requested == "hevc_nvenc");
+	bool probe_ok = true;
+	if (sdk_candidate) {
+		probe_ok = nvenc_sdk_is_available();
+	} else {
+		probe_ok = probe_encoder(ffmpeg_path_, requested);
+	}
+	if (!probe_ok) {
 		const std::string fallback = "libx264";
 		if (requested != fallback && probe_encoder(ffmpeg_path_, fallback)) {
 			UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] encoder '" + requested + "' is unavailable, falling back to libx264").c_str()));
@@ -583,9 +692,9 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	encoder_name_ = requested;
 
-	// video_quality [0..1] 映射到 18..46（NVENC CQ / x264/x265 CRF）；
+	// video_quality [0..1] 映射到 16..46（NVENC CQ / x264/x265 CRF）；
 	// 1.0 表示高画质但不过度堆码率，0 表示尽量小体积。
-	const int qval = int(std::lround(18.0 + 28.0 * (1.0 - quality)));
+	const int qval = int(std::lround(16.0 + 30.0 * (1.0 - quality)));
 	qstr_ = std::to_string(qval);
 	fps_str_ = std::to_string(fps_);
 	gop_str_ = std::to_string(static_cast<int>(fps_) * 2);
@@ -603,21 +712,33 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	// 默认使用 4:2:0 色度：软件解码器（如 MPlayer）和硬件解码器兼容性最好，
 	// 播放 1080p60 时开销远低于 4:4:4。需要 4:4:4 时显式设置 chroma="444"。
 	const bool even_size = (movie_width_ % 2 == 0) && (movie_height_ % 2 == 0);
-	bool use_444 = false;
-	if (even_size && chroma == "444") {
-		const std::string profile = encoder_name_ == "h264_nvenc" ? "high444p" : "";
-		if (probe_encoder(ffmpeg_path_, encoder_name_, "yuv444p", profile)) {
-			use_444 = true;
-		} else {
-			UtilityFunctions::push_warning("[GDFFmpegMovie] 4:4:4 chroma is unavailable for the selected encoder, falling back to 4:2:0");
+	const bool use_sdk = even_size && chroma != "444" && (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc");
+	if (use_sdk) {
+		// h264_nvenc / hevc_nvenc 直接调用 NVENC SDK（参考 OBS obs-nvenc 的实现），
+		// 绕开 FFmpeg 的 NVENC 封装；FFmpeg 子进程只负责 MP4/MKV 复用和 AAC 音频。
+		sdk_mode_ = true;
+		sdk_hevc_ = encoder_name_ == "hevc_nvenc";
+		use_yuv_ = true;
+		use_yuv444_ = false;
+		use_hevc10_ = sdk_hevc_;
+	} else {
+		sdk_mode_ = false;
+		bool use_444 = false;
+		if (even_size && chroma == "444") {
+			const std::string profile = encoder_name_ == "h264_nvenc" ? "high444p" : "";
+			if (probe_encoder(ffmpeg_path_, encoder_name_, "yuv444p", profile)) {
+				use_444 = true;
+			} else {
+				UtilityFunctions::push_warning("[GDFFmpegMovie] 4:4:4 chroma is unavailable for the selected encoder, falling back to 4:2:0");
+			}
 		}
+		use_yuv_ = even_size;
+		use_yuv444_ = use_444;
+		// 默认 HEVC 10-bit Main10：比 H.264 8-bit 更省码率且减少暗部渐变条带。
+		use_hevc10_ = use_yuv_ && !use_yuv444_ && (encoder_name_ == "hevc_nvenc" || encoder_name_ == "hevc_qsv") && probe_encoder(ffmpeg_path_, encoder_name_, "p010le", "main10");
 	}
-	use_yuv_ = even_size;
-	use_yuv444_ = use_444;
-	// 默认 HEVC 10-bit Main10：比 H.264 8-bit 更省码率且减少暗部渐变条带。
-	use_hevc10_ = use_yuv_ && !use_yuv444_ && encoder_name_ == "hevc_nvenc" && probe_encoder(ffmpeg_path_, "hevc_nvenc", "p010le", "main10");
 
-	const Error start_err = _start_ffmpeg(movie_width_, movie_height_);
+	const Error start_err = sdk_mode_ ? _start_sdk_temp_files() : _start_ffmpeg(movie_width_, movie_height_);
 	if (start_err != OK) {
 		std::lock_guard<std::mutex> lock(mutex_);
 		active_ = false;
@@ -628,6 +749,109 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 }
 
 #if GDFF_POSIX
+Error GDFFmpegMovieWriter::_start_sdk_temp_files() {
+	const std::string suffix = ".gdf_tmp_" + std::to_string(static_cast<long>(::getpid()));
+	sdk_video_tmp_ = output_path_ + suffix + (sdk_hevc_ ? ".hevc" : ".h264");
+	sdk_audio_tmp_ = output_path_ + suffix + ".pcm";
+	video_write_fd_ = ::open(sdk_video_tmp_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (video_write_fd_ < 0) {
+		UtilityFunctions::push_error(String::utf8(("[GDFFmpegMovie] failed to create temporary video file " + sdk_video_tmp_ + ": " + std::strerror(errno)).c_str()));
+		return ERR_CANT_CREATE;
+	}
+	audio_write_fd_ = ::open(sdk_audio_tmp_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (audio_write_fd_ < 0) {
+		UtilityFunctions::push_error(String::utf8(("[GDFFmpegMovie] failed to create temporary audio file " + sdk_audio_tmp_ + ": " + std::strerror(errno)).c_str()));
+		::close(video_write_fd_);
+		video_write_fd_ = -1;
+		::unlink(sdk_video_tmp_.c_str());
+		sdk_video_tmp_.clear();
+		sdk_audio_tmp_.clear();
+		return ERR_CANT_CREATE;
+	}
+	child_pid_ = -1;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		active_ = true;
+		finishing_ = false;
+		failed_ = false;
+		queue_.clear();
+	}
+	begin_time_ = std::chrono::steady_clock::now();
+	writer_thread_ = std::thread(&GDFFmpegMovieWriter::_writer_loop, this);
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + std::to_string(movie_width_) + "x" + std::to_string(movie_height_) + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=" + encoder_name_ + " mode=nvenc_sdk q=" + qstr_ + " pix_fmt=" + (sdk_hevc_ ? "p010le" : "nv12") + " maxrate=" + maxrate_str_ + " (mux at end)").c_str()));
+	return OK;
+}
+
+int GDFFmpegMovieWriter::_mux_sdk_temp_files() {
+	std::vector<std::string> args;
+	args.push_back(ffmpeg_path_);
+	args.push_back("-hide_banner");
+	args.push_back("-loglevel");
+	args.push_back("warning");
+	args.push_back("-nostdin");
+	args.push_back("-y");
+	args.push_back("-f");
+	args.push_back(sdk_hevc_ ? "hevc" : "h264");
+	args.push_back("-framerate");
+	args.push_back(fps_str_);
+	args.push_back("-i");
+	args.push_back(sdk_video_tmp_);
+	args.push_back("-f");
+	args.push_back("s16le");
+	args.push_back("-ar");
+	args.push_back(std::to_string(kAudioMixRate));
+	args.push_back("-ac");
+	args.push_back(std::to_string(kAudioChannels));
+	args.push_back("-i");
+	args.push_back(sdk_audio_tmp_);
+	args.push_back("-map");
+	args.push_back("0:v:0");
+	args.push_back("-map");
+	args.push_back("1:a:0");
+	args.push_back("-c:v");
+	args.push_back("copy");
+	if (sdk_hevc_ && mp4_container_) {
+		args.push_back("-tag:v");
+		args.push_back("hvc1");
+	}
+	args.push_back("-c:a");
+	args.push_back("aac");
+	args.push_back("-b:a");
+	args.push_back("192k");
+	args.push_back("-ar");
+	args.push_back(std::to_string(kAudioMixRate));
+	args.push_back("-ac");
+	args.push_back(std::to_string(kAudioChannels));
+	args.push_back(output_path_);
+
+	std::vector<char *> argv;
+	argv.reserve(args.size() + 1);
+	for (std::string &a : args) {
+		argv.push_back(const_cast<char *>(a.c_str()));
+	}
+	argv.push_back(nullptr);
+	pid_t pid = ::fork();
+	if (pid < 0) {
+		UtilityFunctions::push_error("[GDFFmpegMovie] fork() for mux failed");
+		return -1;
+	}
+	if (pid == 0) {
+		for (int fd = 3; fd < 1024; ++fd) {
+			::close(fd);
+		}
+		sigset_t empty;
+		sigemptyset(&empty);
+		::sigprocmask(SIG_SETMASK, &empty, nullptr);
+		::signal(SIGPIPE, SIG_DFL);
+		::execvp(ffmpeg_path_.c_str(), argv.data());
+		::_exit(127);
+	}
+	int status = 0;
+	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
 Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) {
 	const std::string size_str = std::to_string(p_input_width) + "x" + std::to_string(p_input_height);
 	std::vector<std::string> args;
@@ -667,23 +891,44 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 	args.push_back("-map");
 	args.push_back("1:a:0");
 
-	if (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc") {
+	if (encoder_name_ == "hevc_qsv") {
+		args.push_back("-c:v");
+		args.push_back("hevc_qsv");
+		args.push_back("-preset");
+		args.push_back("veryfast");
+		args.push_back("-global_quality");
+		args.push_back(qstr_);
+		args.push_back("-maxrate");
+		args.push_back(maxrate_str_);
+		args.push_back("-bufsize");
+		args.push_back(bufsize_str_);
+		args.push_back("-pix_fmt");
+		args.push_back("p010le");
+		args.push_back("-profile:v");
+		args.push_back("main10");
+		args.push_back("-g");
+		args.push_back(gop_str_);
+		if (mp4_container_) {
+			args.push_back("-tag:v");
+			args.push_back("hvc1");
+		}
+	} else if (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc") {
 		args.push_back("-c:v");
 		args.push_back(encoder_name_);
-		// HEVC 用 p7 + hq tune + fullres 两遍分析；H.264 的 p7 与
-		// 本管线配合会卡住，回退路径用 p6 + hq tune。两者均启用空域 AQ。
+		// HEVC 用 p7 + hq tune（注意其初始化在本机可能卡死，自动模式默认不选）；
+		// H.264 用 p6 + hq tune + 空域/时域 AQ：实测同画质下体积更小、速度仍在 130fps+。
 		args.push_back("-preset");
 		args.push_back(encoder_name_ == "hevc_nvenc" ? "p7" : "p6");
 		args.push_back("-tune");
 		args.push_back("hq");
-		if (encoder_name_ == "hevc_nvenc") {
-			args.push_back("-multipass");
-			args.push_back("fullres");
-		}
 		args.push_back("-spatial-aq");
 		args.push_back("1");
 		args.push_back("-aq-strength");
 		args.push_back("10");
+		if (encoder_name_ == "h264_nvenc") {
+			args.push_back("-temporal-aq");
+			args.push_back("1");
+		}
 		args.push_back("-rc");
 		args.push_back("vbr");
 		args.push_back("-cq");
@@ -802,6 +1047,12 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 		}
 		::close(video_pipe[1]);
 		::close(audio_pipe[1]);
+		for (int fd = 4; fd < 1024; ++fd) {
+			::close(fd);
+		}
+		sigset_t empty;
+		sigemptyset(&empty);
+		::sigprocmask(SIG_SETMASK, &empty, nullptr);
 		::signal(SIGPIPE, SIG_DFL);
 		::execvp(ffmpeg_path_.c_str(), argv.data());
 		::_exit(127);
@@ -823,7 +1074,7 @@ Error GDFFmpegMovieWriter::_start_ffmpeg(int p_input_width, int p_input_height) 
 	begin_time_ = std::chrono::steady_clock::now();
 	writer_thread_ = std::thread(&GDFFmpegMovieWriter::_writer_loop, this);
 
-	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=" + encoder_name_ + " q=" + qstr_ + " pix_fmt=" + (use_hevc10_ ? "p010le" : (use_yuv444_ ? "yuv444p" : "yuv420p")) + " maxrate=" + maxrate_str_ + " pid=" + std::to_string(pid)).c_str()));
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=" + encoder_name_ + " mode=" + (sdk_mode_ ? "nvenc_sdk" : "ffmpeg") + " q=" + qstr_ + " pix_fmt=" + (sdk_mode_ ? (sdk_hevc_ ? "p010le" : "nv12") : (use_hevc10_ ? "p010le" : (use_yuv444_ ? "yuv444p" : "yuv420p"))) + " maxrate=" + maxrate_str_ + " pid=" + std::to_string(pid)).c_str()));
 	return OK;
 }
 #endif
@@ -1115,6 +1366,33 @@ void GDFFmpegMovieWriter::_write_end() {
 	if (writer_thread_.joinable()) {
 		writer_thread_.join();
 	}
+	if (sdk_encoder_ != nullptr) {
+		delete sdk_encoder_;
+		sdk_encoder_ = nullptr;
+	}
+	sdk_initialized_ = false;
+
+	if (sdk_mode_) {
+		if (!failed_ && written_frames_ > 0) {
+			const auto mux_begin = std::chrono::steady_clock::now();
+			const int mux_exit = _mux_sdk_temp_files();
+			const auto mux_end = std::chrono::steady_clock::now();
+			sdk_mux_usec_ = std::chrono::duration_cast<std::chrono::microseconds>(mux_end - mux_begin).count();
+			child_exit_status_ = mux_exit;
+			if (mux_exit != 0) {
+				failed_ = true;
+				fail_reason_ = "ffmpeg mux failed (exit " + std::to_string(mux_exit) + ")";
+			}
+		}
+		if (!sdk_video_tmp_.empty()) {
+			::unlink(sdk_video_tmp_.c_str());
+			sdk_video_tmp_.clear();
+		}
+		if (!sdk_audio_tmp_.empty()) {
+			::unlink(sdk_audio_tmp_.c_str());
+			sdk_audio_tmp_.clear();
+		}
+	}
 
 	const auto end_time = std::chrono::steady_clock::now();
 	const double elapsed = std::chrono::duration<double>(end_time - begin_time_).count();
@@ -1133,7 +1411,7 @@ void GDFFmpegMovieWriter::_write_end() {
 	} else {
 		status = " | ERROR: ffmpeg exit " + std::to_string(child_exit_status_);
 	}
-	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] timing: main_copy=" + std::to_string(main_copy_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, main_queue_wait=" + std::to_string(main_wait_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, max_queue=" + std::to_string(max_queue_) + ", worker_pipe_write=" + std::to_string(worker_write_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame").c_str()));
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] timing: main_copy=" + std::to_string(main_copy_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, main_queue_wait=" + std::to_string(main_wait_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, max_queue=" + std::to_string(max_queue_) + ", worker_pipe_write=" + std::to_string(worker_write_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame" + (sdk_mux_usec_ > 0 ? ", mux=" + std::to_string(sdk_mux_usec_ / 1000.0) + " ms" : "")).c_str()));
 	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] finished: " + std::to_string(frames) + " frames, " + std::to_string(written_bytes_) + " bytes, " +
 			std::to_string(elapsed) + " s wall (" + std::to_string(throughput) + " fps, " + std::to_string(realtime_pct) + "% of realtime)" +
 			" -> " + output_path_ + status).c_str()));
@@ -1161,22 +1439,90 @@ void GDFFmpegMovieWriter::_writer_loop() {
 		}
 		cv_not_full_.notify_one();
 
+		if (sdk_mode_ && !sdk_initialized_) {
+			if (sdk_encoder_ == nullptr) {
+				sdk_encoder_ = new NvencSdkEncoder();
+				std::string sdk_err;
+				const int sdk_q = atoi(qstr_.c_str());
+				if (!sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, "p7", "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err)) {
+					delete sdk_encoder_;
+					sdk_encoder_ = nullptr;
+					std::lock_guard<std::mutex> lock(mutex_);
+					_fail_locked("NVENC SDK init failed: " + sdk_err);
+					break;
+				}
+				sdk_initialized_ = true;
+				UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] NVENC SDK initialized: codec=" + std::string(sdk_hevc_ ? "hevc" : "h264") + " preset=p7 rc=vbr q=" + qstr_ + " maxrate=" + maxrate_str_).c_str()));
+			}
+		}
+
 		const auto write_begin = std::chrono::steady_clock::now();
-		if (!write_all(video_write_fd_, packet.rgba.data(), packet.rgba.size())) {
-			std::lock_guard<std::mutex> lock(mutex_);
-			_fail_locked(std::string("video pipe write failed: ") + std::strerror(errno));
-			break;
+		if (sdk_mode_) {
+			if (!sdk_initialized_ || sdk_encoder_ == nullptr) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked("NVENC SDK encoder is not initialized");
+				break;
+			}
+			if (!planar_to_semiplanar(packet.rgba, movie_width_, movie_height_, sdk_hevc_, sdk_semiplanar_)) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked("failed to convert planar frame to semi-planar for NVENC");
+				break;
+			}
+			std::vector<uint8_t> encoded;
+			if (!sdk_encoder_->Encode(sdk_semiplanar_.data(), sdk_semiplanar_.size(), encoded)) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked("NVENC SDK encode failed");
+				break;
+			}
+			if (!encoded.empty() && !write_all(video_write_fd_, encoded.data(), encoded.size())) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked(std::string("video pipe write failed: ") + std::strerror(errno));
+				break;
+			}
+			if (!write_all(audio_write_fd_, packet.audio.data(), packet.audio.size() * sizeof(int16_t))) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked(std::string("audio pipe write failed: ") + std::strerror(errno));
+				break;
+			}
+			const auto write_end = std::chrono::steady_clock::now();
+			worker_write_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(write_end - write_begin).count();
+			written_bytes_ += encoded.size() + packet.audio.size() * sizeof(int16_t);
+			written_frames_++;
+		} else {
+			if (!write_all(video_write_fd_, packet.rgba.data(), packet.rgba.size())) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked(std::string("video pipe write failed: ") + std::strerror(errno));
+				break;
+			}
+			if (!write_all(audio_write_fd_, packet.audio.data(), packet.audio.size() * sizeof(int16_t))) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked(std::string("audio pipe write failed: ") + std::strerror(errno));
+				break;
+			}
+			const auto write_end = std::chrono::steady_clock::now();
+			worker_write_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(write_end - write_begin).count();
+			written_bytes_ += packet.rgba.size() + packet.audio.size() * sizeof(int16_t);
+			written_frames_++;
 		}
-		if (!write_all(audio_write_fd_, packet.audio.data(), packet.audio.size() * sizeof(int16_t))) {
-			std::lock_guard<std::mutex> lock(mutex_);
-			_fail_locked(std::string("audio pipe write failed: ") + std::strerror(errno));
-			break;
-		}
-		const auto write_end = std::chrono::steady_clock::now();
-		worker_write_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(write_end - write_begin).count();
-		written_bytes_ += packet.rgba.size() + packet.audio.size() * sizeof(int16_t);
-		written_frames_++;
 	}
+
+	if (sdk_mode_ && sdk_initialized_ && sdk_encoder_ != nullptr && !failed_) {
+		std::vector<uint8_t> tail;
+		if (!sdk_encoder_->Finish(tail)) {
+			std::lock_guard<std::mutex> lock(mutex_);
+			_fail_locked("NVENC SDK finish failed");
+		} else if (!tail.empty() && !write_all(video_write_fd_, tail.data(), tail.size())) {
+			std::lock_guard<std::mutex> lock(mutex_);
+			_fail_locked(std::string("video pipe tail write failed: ") + std::strerror(errno));
+		} else {
+			written_bytes_ += tail.size();
+		}
+	}
+	if (sdk_encoder_ != nullptr) {
+		delete sdk_encoder_;
+		sdk_encoder_ = nullptr;
+	}
+	sdk_initialized_ = false;
 
 	{
 		std::lock_guard<std::mutex> lock(mutex_);

@@ -43,7 +43,7 @@ float mask(vec2 uv, float value)
 	if (value >= 1.0) return 1.0;
 	float radius = max(length(uv), 0.0001);
 	// 用连续余弦表示与正上方的夹角，避免 atan 在接缝处跳变导致圆环出现缺口；
-	// 0.5 时只画上半个圆，生命/修为环各自旋转后组成上下两个半圆。
+	// fill_ratio 0..1 表示从底部中心向两侧扩张的圆弧，0.5 为下半圆，1 为完整圆环。
 	float angle_cos = -uv.y / radius;
 	float threshold = cos(value * PI);
 	float aa = fwidth(angle_cos) * 1.15 + 0.0005;

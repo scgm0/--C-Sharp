@@ -14,13 +14,39 @@ public partial class Main : Node2D {
 
 	private readonly Queue<string> _logs = new(64);
 	private double _logCooldown;
-	private readonly Queue<string> _announcements = new(16);
-	private bool _announcement = true;
+	private readonly List<AnnouncementData> _announcementQueue = new(8);
+	private AnnouncementData _currentAnnouncement;
+	private AnnouncementMarkerLayer _announcementMarkers;
+	private AnnouncementPhase _announcementPhase;
+	private double _announcementPhaseTime;
+	private const double AnnouncementFadeIn = 0.5;
+	private const double AnnouncementHoldBase = 3.0;
+	private const double AnnouncementHoldShort = 2.5;
+	private const double AnnouncementHoldDense = 1.8;
+	private const double AnnouncementHoldVeryDense = 1.4;
+	private const double AnnouncementFadeOut = 1.0;
+	private const string SpecialRealmName = "武圣";
+	private const float FocusZoom = 1.10f;
+	private static readonly Vector2 ArenaCenter = new(960f, 540f);
+	private static readonly Vector2 ArenaSize = new(1920f, 1080f);
+	private enum AnnouncementPhase { Idle, FadeIn, Hold, FadeOut }
+	private Camera2D _focusCamera;
+	private bool _focusWasActive;
+	private bool _focusAtGoal = true;
 	private Timer _timerNode;
+	private SceneTree _sceneTree;
+	private StaticBody2D _gameplayRoot;
+	private bool _specialTimePaused;
+	private bool _treePausedBeforeSpecial;
+	public static bool SpecialTimePauseActive { get; internal set; }
 	private Label _introLabel;
 	private ColorRect _introRect;
 	private Label _finishLabel;
 	private RigidBody2D _opportunityPoint;
+	private RigidBody2D[] _spawnPoints = [];
+	private Color[] _spawnPointBaseColors = [];
+	private bool _spawnPointsDimmed;
+	private bool _ending;
 	private AnimationPlayer[] _spawnAnims = [];
 	private ColorRect _yearProgressFill;
 	private const float YearProgressWidth = 318f;
@@ -43,8 +69,12 @@ public partial class Main : Node2D {
 	public int 年;
 
 	public override void _Ready() {
+		_sceneTree = GetTree();
+		_sceneTree.Paused = false;
+		_ending = false;
 		GlData.ResetSession();
 		GlData.Instance.Log += OnSingletonsOnLog;
+		GlData.Instance.Announcement += OnAnnouncement;
 
 		年月 = GetNode<Label>("%年月");
 		日志 = GetNode<RichTextLabel>("%日志");
@@ -64,10 +94,21 @@ public partial class Main : Node2D {
 		绿出生点.Modulate = 设定.阵营["绿"];
 
 		_timerNode = GetNode<Timer>("Timer");
+		_timerNode.ProcessMode = ProcessModeEnum.Pausable;
+		_gameplayRoot = GetNode<StaticBody2D>("StaticBody2D");
+		_gameplayRoot.ProcessMode = ProcessModeEnum.Pausable;
 		_introRect = GetNode<ColorRect>("CanvasLayer2/ColorRect");
 		_introLabel = _introRect.GetNode<Label>("Label");
 		_finishLabel = GetNode<Label>("CanvasLayer2/Label");
 		_opportunityPoint = GetNode<RigidBody2D>("%机缘点");
+		_spawnPoints = [红出生点, 黄出生点, 蓝出生点, 绿出生点, _opportunityPoint];
+		_spawnPointBaseColors = [
+			红出生点.Modulate,
+			黄出生点.Modulate,
+			蓝出生点.Modulate,
+			绿出生点.Modulate,
+			_opportunityPoint.Modulate
+		];
 		_spawnAnims = [
 			红出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
 			黄出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
@@ -77,6 +118,13 @@ public partial class Main : Node2D {
 
 		ApplyVisualStyle();
 		VisualFx.Init(this);
+		_announcementMarkers = new AnnouncementMarkerLayer {
+			Name = "AnnouncementMarkers",
+			ZIndex = 12
+		};
+		AddChild(_announcementMarkers);
+		SetupFocusCamera();
+		公告.Modulate = new Color(1f, 1f, 1f, 0f);
 
 		_introLabel.Text = $"限时 {限时} 年，修为最高者所在的阵营获胜";
 		var tween = CreateTween();
@@ -86,8 +134,11 @@ public partial class Main : Node2D {
 	}
 
 	public override void _ExitTree() {
+		ReleaseSpecialTimePause();
 		VisualFx.Shutdown();
+		_announcementMarkers?.Clear();
 		GlData.Instance?.Log -= OnSingletonsOnLog;
+		GlData.Instance?.Announcement -= OnAnnouncement;
 	}
 
 	private void StartGame() {
@@ -107,8 +158,169 @@ public partial class Main : Node2D {
 	}
 
 	public override void _Process(double delta) {
-		Ball.TickTips(delta);
-		VisualFx.Tick(delta);
+		if (!_specialTimePaused) {
+			Ball.TickTips(delta);
+			VisualFx.Tick(delta);
+		}
+		UpdateAnnouncement(delta);
+		UpdateBallFocus();
+		UpdateFocusCamera(delta);
+	}
+
+	private void ReleaseSpecialTimePause() {
+		if (!_specialTimePaused) {
+			SpecialTimePauseActive = false;
+			return;
+		}
+		_specialTimePaused = false;
+		SpecialTimePauseActive = false;
+		if (_sceneTree is not null) {
+			_sceneTree.Paused = _treePausedBeforeSpecial;
+		}
+		ProcessMode = ProcessModeEnum.Inherit;
+	}
+
+	private void SetSpecialTimePause(bool pause) {
+		if (_specialTimePaused == pause) return;
+		if (pause) {
+			_treePausedBeforeSpecial = _sceneTree is not null && _sceneTree.Paused;
+			_specialTimePaused = true;
+			SpecialTimePauseActive = true;
+			ProcessMode = ProcessModeEnum.Always;
+			if (_sceneTree is not null) {
+				_sceneTree.Paused = true;
+			}
+		} else {
+			ReleaseSpecialTimePause();
+		}
+	}
+
+	private void SetupFocusCamera() {
+		// Camera2D 已在 scenes/main.tscn 中定义（process_callback = Physics），
+		// 避免开启物理插值时在代码中动态添加默认 Idle 回调的 Camera2D 产生引擎警告。
+		_focusCamera = GetNode<Camera2D>("FocusCamera");
+		_focusCamera.MakeCurrent();
+		_focusAtGoal = true;
+		_focusWasActive = false;
+	}
+
+	private void UpdateBallFocus() {
+		var balls = GlData.活跃武者;
+		bool hasAnnouncement = _currentAnnouncement is not null && _currentAnnouncement.Subjects.Count > 0;
+		var subjects = hasAnnouncement ? _currentAnnouncement.Subjects : null;
+		for (int i = 0; i < balls.Count; i++) {
+			var ball = balls[i];
+			bool isTarget = false;
+			if (hasAnnouncement) {
+				ulong instanceId = ball.GetInstanceId();
+				int generation = ball.Generation;
+				for (int j = 0; j < subjects.Count; j++) {
+					var subject = subjects[j];
+					if (!subject.IsBuilding && subject.InstanceId == instanceId && subject.Generation == generation) {
+						isTarget = true;
+						break;
+					}
+				}
+			}
+			ball.SetAnnouncementDim(hasAnnouncement && !isTarget);
+		}
+
+		// 传承/禁地与出生地也参与公告压暗；公告指向的禁地本身保持高亮。
+		var children = 地图.GetChildren();
+		for (int i = 0; i < children.Count; i++) {
+			if (children[i] is not 传承 item) continue;
+			bool isTarget = false;
+			if (hasAnnouncement) {
+				ulong instanceId = item.GetInstanceId();
+				for (int j = 0; j < subjects.Count; j++) {
+					var subject = subjects[j];
+					if (subject.IsBuilding && subject.InstanceId == instanceId) {
+						isTarget = true;
+						break;
+					}
+				}
+			}
+			item.SetAnnouncementDim(hasAnnouncement && !isTarget);
+		}
+		SetSpawnPointsDim(hasAnnouncement);
+	}
+
+	private void SetSpawnPointsDim(bool dim) {
+		if (_spawnPointsDimmed == dim) return;
+		_spawnPointsDimmed = dim;
+		for (int i = 0; i < _spawnPoints.Length; i++) {
+			var point = _spawnPoints[i];
+			var current = point.Modulate;
+			var baseColor = _spawnPointBaseColors[i];
+			point.Modulate = dim
+				? new Color(baseColor.R * 0.62f, baseColor.G * 0.64f, baseColor.B * 0.70f, current.A)
+				: new Color(baseColor.R, baseColor.G, baseColor.B, current.A);
+		}
+	}
+
+	private static bool IsSpecialAnnouncement(AnnouncementData data) {
+		if (data is null) return false;
+		// 每次“率先突破到某境界”都是该境界的首个突破公告，全部按特殊公告聚焦并暂停时间。
+		if (data.Kind == AnnouncementKind.Breakthrough) return true;
+		if (data.Kind == AnnouncementKind.RuinAvatar) return true;
+		if (data.Kind == AnnouncementKind.TabooDeath) return true;
+		if (data.Kind == AnnouncementKind.Death) {
+			for (int i = 0; i < data.Subjects.Count; i++) {
+				if (data.Subjects[i].RealmName == SpecialRealmName) return true;
+			}
+		}
+		return false;
+	}
+
+	private void UpdateFocusCamera(double delta) {
+		if (_focusCamera is null) return;
+		bool active = _currentAnnouncement is not null
+			&& _announcementPhase != AnnouncementPhase.Idle
+			&& _announcementPhase != AnnouncementPhase.FadeOut
+			&& IsSpecialAnnouncement(_currentAnnouncement);
+		Vector2 goalPosition = ArenaCenter;
+		float goalZoom = 1f;
+		if (active) {
+			var subjects = _currentAnnouncement.Subjects;
+			if (subjects.Count > 0) {
+				AnnouncementRegistry.Resolve(subjects[0], out Node2D liveNode, out Vector2 position, out bool _);
+				Vector2 focus = liveNode is not null ? liveNode.GlobalPosition : position;
+				goalZoom = FocusZoom;
+				Vector2 half = new Vector2(ArenaSize.X * 0.5f / goalZoom, ArenaSize.Y * 0.5f / goalZoom);
+				goalPosition = new Vector2(
+					Mathf.Clamp(focus.X, half.X, ArenaSize.X - half.X),
+					Mathf.Clamp(focus.Y, half.Y, ArenaSize.Y - half.Y));
+			} else {
+				active = false;
+			}
+		}
+		SetSpecialTimePause(active);
+		if (active != _focusWasActive) {
+			_focusWasActive = active;
+			_focusAtGoal = false;
+		}
+		if (!active && _focusAtGoal) return;
+		float speed = active ? 7.5f : 5.5f;
+		float t = 1f - Mathf.Exp(-speed * (float)delta);
+		Vector2 camPos = _focusCamera.Position;
+		float camZoom = _focusCamera.Zoom.X;
+		Vector2 nextPos = camPos.Lerp(goalPosition, t);
+		float nextZoom = Mathf.Lerp(camZoom, goalZoom, t);
+		Vector2 halfNow = new Vector2(ArenaSize.X * 0.5f / nextZoom, ArenaSize.Y * 0.5f / nextZoom);
+		nextPos = new Vector2(
+			Mathf.Clamp(nextPos.X, halfNow.X, ArenaSize.X - halfNow.X),
+			Mathf.Clamp(nextPos.Y, halfNow.Y, ArenaSize.Y - halfNow.Y));
+		if (nextPos.DistanceSquaredTo(goalPosition) < 0.01f && Mathf.Abs(nextZoom - goalZoom) < 0.0005f) {
+			nextPos = goalPosition;
+			nextZoom = goalZoom;
+			_focusAtGoal = true;
+		}
+		if (nextPos.DistanceSquaredTo(camPos) > 0.0001f) {
+			_focusCamera.Position = nextPos;
+		}
+		if (Mathf.Abs(nextZoom - camZoom) > 0.00001f) {
+			_focusCamera.Zoom = Vector2.One * nextZoom;
+		}
 	}
 
 	private void SpawnFour() {
@@ -126,6 +338,7 @@ public partial class Main : Node2D {
 	}
 
 	public override void _PhysicsProcess(double delta) {
+		if (_specialTimePaused) return;
 		if (_logCooldown > 0) _logCooldown -= delta;
 		if (_logs.Count > 0 && _logCooldown <= 0) {
 			日志.AppendText(_logs.Dequeue());
@@ -133,17 +346,94 @@ public partial class Main : Node2D {
 			_logCooldown = LogInterval;
 		}
 
-		if (_announcements.Count == 0 || !_announcement) return;
-		_announcement = false;
-		公告.Text = _announcements.Dequeue();
-		var tween = CreateTween();
-		tween.TweenProperty(公告, ModulateAPath, 1.0, 0.5);
-		tween.TweenProperty(公告, ModulateAPath, 0.0, 0.2).SetDelay(3);
-		tween.TweenCallback(Callable.From(OnAnnouncementFinished));
 	}
 
-	private void OnAnnouncementFinished() {
-		_announcement = true;
+	private void OnAnnouncement(AnnouncementData data) {
+		if (data is null || _ending) return;
+		// 清理已经失效的对象快照，避免伪造/陈旧的 InstanceId 进入公告标记解析。
+		for (int i = data.Subjects.Count - 1; i >= 0; i--) {
+			var subject = data.Subjects[i];
+			if (subject is null || !AnnouncementRegistry.IsPlausibleInstanceId(subject.InstanceId)) {
+				data.Subjects.RemoveAt(i);
+			}
+		}
+		data.Stamp(年, 月);
+		if (data.HasPrimaryKey) {
+			if (_currentAnnouncement is not null && _currentAnnouncement.PrimaryKey == data.PrimaryKey) {
+				_currentAnnouncement.MergeFrom(data);
+				公告.Text = _currentAnnouncement.RenderText();
+				_announcementMarkers?.Show(_currentAnnouncement.Subjects);
+				_announcementPhase = AnnouncementPhase.Hold;
+				_announcementPhaseTime = 0;
+				SetAnnouncementAlpha(1f);
+				return;
+			}
+			for (int i = 0; i < _announcementQueue.Count; i++) {
+				if (_announcementQueue[i].PrimaryKey == data.PrimaryKey) {
+					_announcementQueue[i].MergeFrom(data);
+					return;
+				}
+			}
+		}
+		_announcementQueue.Add(data);
+	}
+
+	private void UpdateAnnouncement(double delta) {
+		if (_currentAnnouncement is null) {
+			if (_announcementQueue.Count == 0) return;
+			_currentAnnouncement = _announcementQueue[0];
+			_announcementQueue.RemoveAt(0);
+			公告.Text = _currentAnnouncement.RenderText();
+			_announcementPhase = AnnouncementPhase.FadeIn;
+			_announcementPhaseTime = 0;
+			SetAnnouncementAlpha(0f);
+			_announcementMarkers?.Show(_currentAnnouncement.Subjects);
+		}
+
+		_announcementPhaseTime += delta;
+		switch (_announcementPhase) {
+			case AnnouncementPhase.FadeIn: {
+				float t = Mathf.Clamp((float)(_announcementPhaseTime / AnnouncementFadeIn), 0f, 1f);
+				SetAnnouncementAlpha(Mathf.Sin(t * Mathf.Pi * 0.5f));
+				if (t >= 1f) {
+					SetAnnouncementAlpha(1f);
+					_announcementPhase = AnnouncementPhase.Hold;
+					_announcementPhaseTime = 0;
+				}
+				break;
+			}
+			case AnnouncementPhase.Hold: {
+				double hold = _announcementQueue.Count >= 6 ? AnnouncementHoldVeryDense
+					: _announcementQueue.Count >= 3 ? AnnouncementHoldDense
+					: _announcementQueue.Count >= 1 ? AnnouncementHoldShort
+					: AnnouncementHoldBase;
+				if (_announcementPhaseTime >= hold) {
+					_announcementPhase = AnnouncementPhase.FadeOut;
+					_announcementPhaseTime = 0;
+				}
+				break;
+			}
+			case AnnouncementPhase.FadeOut: {
+				float t = Mathf.Clamp((float)(_announcementPhaseTime / AnnouncementFadeOut), 0f, 1f);
+				float eased = 1f - t * t * (3f - 2f * t);
+				SetAnnouncementAlpha(eased);
+				if (t >= 1f) {
+					SetAnnouncementAlpha(0f);
+					_announcementMarkers?.Clear();
+					_currentAnnouncement = null;
+					_announcementPhase = AnnouncementPhase.Idle;
+					_announcementPhaseTime = 0;
+				}
+				break;
+			}
+		}
+	}
+
+	private void SetAnnouncementAlpha(float alpha) {
+		if (公告 is null) return;
+		var color = 公告.Modulate;
+		color.A = alpha;
+		公告.Modulate = color;
 	}
 
 	private void _OnTimerTimeout() {
@@ -163,19 +453,20 @@ public partial class Main : Node2D {
 				if (i < balls.Count && ReferenceEquals(balls[i], ball)) i++;
 			}
 
-			if (年 % 5 == 0) {
-				SpawnFour();
-			}
-
 			if (年 > 限时) {
 				StartEndSequence();
 				return;
+			}
+
+			if (年 % 5 == 0) {
+				SpawnFour();
 			}
 		}
 
 		境界榜.更新();
 		杀戮榜.更新();
 		资质榜.更新();
+		RefreshSpecialBadges();
 
 		年月.Text = $"{年}年{月}月";
 		if (_yearProgressFill is not null) {
@@ -184,8 +475,32 @@ public partial class Main : Node2D {
 		}
 	}
 
+	private void RefreshSpecialBadges() {
+		var realmTop = 境界榜.榜首;
+		var killTop = 杀戮榜.榜首;
+		var aptitudeTop = 资质榜.榜首;
+		var balls = GlData.活跃武者;
+		for (int i = 0; i < balls.Count; i++) {
+			var ball = balls[i];
+			int mask = 0;
+			if (ReferenceEquals(ball, realmTop)) mask |= BallBadge.RealmLeaderBit;
+			if (ReferenceEquals(ball, killTop)) mask |= BallBadge.KillLeaderBit;
+			if (ReferenceEquals(ball, aptitudeTop)) mask |= BallBadge.AptitudeLeaderBit;
+			ball.SetLeaderBadges(mask);
+		}
+	}
+
 	private async void StartEndSequence() {
+		if (_ending) return;
+		_ending = true;
 		_timerNode.Stop();
+		_announcementQueue.Clear();
+		_currentAnnouncement = null;
+		_announcementPhase = AnnouncementPhase.Idle;
+		_announcementPhaseTime = 0;
+		SetAnnouncementAlpha(0f);
+		_announcementMarkers?.Clear();
+		ReleaseSpecialTimePause();
 		for (int i = 0; i < _spawnAnims.Length; i++) {
 			_spawnAnims[i].Stop();
 		}
@@ -208,10 +523,32 @@ public partial class Main : Node2D {
 		ranker.Sort(CompareFinalBalls);
 		var sorted = ranker.Span;
 		if (sorted.Length == 0) return null;
-		var one = sorted[0];
+		// 禁忌之球是独立事件，不参与四色常规名次；但若场上只剩禁忌之球，则由禁忌独存收场（避免结算界面空白卡死）。
+		Ball one = null;
+		for (int i = 0; i < sorted.Length; i++) {
+			if (!sorted[i].禁忌) {
+				one = sorted[i];
+				break;
+			}
+		}
+		if (one is null) {
+			for (int i = 0; i < sorted.Length; i++) {
+				if (sorted[i] is { 禁忌: true } && !sorted[i].已死) {
+					one = sorted[i];
+					break;
+				}
+			}
+		}
+		if (one is null) return null;
 		for (int i = 0; i < sorted.Length; i++) {
 			var ball = sorted[i];
-			if (ball.身份 != one.身份) {
+			if (ball == one) {
+				ball.Sleeping = true;
+				ball.Freeze = true;
+			} else if (ball.禁忌) {
+				ball.Sleeping = true;
+				ball.Freeze = true;
+			} else if (one.禁忌 || ball.身份 != one.身份) {
 				ball.死();
 			} else {
 				ball.Sleeping = true;
@@ -222,47 +559,62 @@ public partial class Main : Node2D {
 	}
 
 	private static int CompareFinalBalls(Ball a, Ball b) {
+		// 禁忌之球不参与常规名次比较（气血/战力用固定排序值），仅用于 PrepareEnd 挑选四色胜者。
+		if (a.禁忌 || b.禁忌) {
+			if (a.禁忌 && b.禁忌) return 0;
+			return a.禁忌 ? 1 : -1;
+		}
 		int realm = ((int)b.境界).CompareTo((int)a.境界);
 		if (realm != 0) return realm;
-		double ratioA = a.修为 / a.修为上限;
-		double ratioB = b.修为 / b.修为上限;
+		double ratioA = a.修为上限 > 0 ? a.修为 / a.修为上限 : 0.0;
+		double ratioB = b.修为上限 > 0 ? b.修为 / b.修为上限 : 0.0;
 		return ratioB.CompareTo(ratioA);
 	}
 
 	private void 结束(Ball ball) {
 		_introRect.Visible = true;
 		_finishLabel.AddThemeColorOverride(FontColorProp, ball.BodyColor);
+		if (ball.禁忌) {
+			// 禁忌之球没有寿命与修为，结算文本不显示这两项。
+			_finishLabel.Text = $"时辰到，四色俱灭，禁忌独存！\n名字：{ball.名字}\n境界：{ball.RealmName}\n生命：{ball.生命}/{ball.生命上限}\n资质：{ball.资质:F1}\n伤害：{ball.伤害:F1}\n杀敌：{ball.击杀数}";
+			return;
+		}
 		_finishLabel.Text = $"时辰到，{ball.身份}色胜利！\n名字：{ball.名字}\n境界：{ball.RealmName}\n寿命：{ball.年龄}/{ball.寿命}\n生命：{ball.生命}/{ball.生命上限}\n修为：{ball.修为:F1}/{ball.修为上限}\n资质：{ball.资质:F1}\n伤害：{ball.伤害:F1}\n杀敌：{ball.击杀数}";
 	}
 
-	public static Ball 出生(string 身份, Vector2 pos, Ball ball = null) {
-		ball ??= Ball.TakeFromPool(身份);
-		bool reused = ball is not null;
-		if (!reused) {
-			ball = GlData.Ball.Instantiate<Ball>();
-		}
+	/// <summary>在指定位置生成由禁地圆满化形而来的灰色禁忌之球（归入「无」阵营，无寿命/修为，境界显示「禁忌」）。</summary>
+	public static Ball SpawnTaboo(Vector2 pos, 设定.属性值 inherit) {
+		// 先配置禁忌态，再入树/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
+		Ball ball = GlData.Ball.Instantiate<Ball>();
 		string newName = GlData.GetGenerateRandomChineseCharacter();
-		Vector2 velocity = new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
-		if (reused) {
-			ball.ResetForSpawn(newName);
-			ball.GlobalPosition = pos;
-			ball.LinearVelocity = velocity;
-			// 项目启用了物理插值；隐藏过的池化球瞬移后需重置插值，否则首帧会绘制在旧位置。
-			ball.ResetPhysicsInterpolation();
-		} else {
-			ball.GlobalPosition = pos;
-			ball.LinearVelocity = velocity;
-			ball.名字 = newName;
-			ball.身份 = 身份;
-			ball.境界 = 设定.境界.武徒;
-			ball.年龄 = 0;
-		}
+		ball.GlobalPosition = pos;
+		ball.LinearVelocity = RandomSpawnVelocity();
+		ball.名字 = newName;
+		ball.身份 = 设定.禁忌阵营;
+		ball.境界 = 设定.境界.武徒;
+		ball.年龄 = 0;
+		ball.AddToGroup(设定.禁忌阵营);
+		ball.ConfigureTaboo(inherit);
+		ball.Ready += ball.出生;
+		ball.Ready += ball.ApplyTabooAfterReady;
+		return ball;
+	}
+
+	private static Vector2 RandomSpawnVelocity() {
+		return new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
+	}
+
+	public static Ball 出生(string 身份, Vector2 pos) {
+		Ball ball = GlData.Ball.Instantiate<Ball>();
+		string newName = GlData.GetGenerateRandomChineseCharacter();
+		ball.GlobalPosition = pos;
+		ball.LinearVelocity = RandomSpawnVelocity();
+		ball.名字 = newName;
+		ball.身份 = 身份;
+		ball.境界 = 设定.境界.武徒;
+		ball.年龄 = 0;
 		ball.AddToGroup(身份);
-		if (ball.IsNodeReady()) {
-			ball.出生();
-		} else {
-			ball.Ready += ball.出生;
-		}
+		ball.Ready += ball.出生;
 		return ball;
 	}
 
@@ -347,13 +699,11 @@ public partial class Main : Node2D {
 
 		hud.AddChild(MakeRect(new Vector2(46, 532), new Vector2(318, 1), new Color(1f, 1f, 1f, 0.08f)));
 		hud.AddChild(MakeLabel("观战指南", new Vector2(46, 548), new Vector2(240, 24), 17, new Color(0.62f, 0.68f, 0.80f, 0.85f)));
-		string[] guideLines = ["外环 · 生命   内环 · 修为", "同道相逢，强者夺其修为", "寿尽身死，可留传承", "每逢五载，新武者出世"];
+		string[] guideLines = ["圆环 · 修为   标签 · 年龄与生命", "金印·开道者  金冠/双剑/玉璧·榜首", "同道相逢，强者夺其修为", "寿尽身死，可留传承", "每逢五载，新武者出世", "禁地圆满化形，禁忌降世与万色为敌"];
 		for (int i = 0; i < guideLines.Length; i++) {
 			hud.AddChild(MakeLabel(guideLines[i], new Vector2(46, 584 + i * 32), new Vector2(330, 28), 17, new Color(0.76f, 0.79f, 0.85f, 0.9f)));
 		}
 
-		hud.AddChild(MakeRect(new Vector2(46, 948), new Vector2(318, 1), new Color(1f, 1f, 1f, 0.08f)));
-		hud.AddChild(MakeLabel("空格 暂停 · R 重启 · Esc 退出", new Vector2(46, 976), new Vector2(330, 26), 14, new Color(0.58f, 0.63f, 0.72f, 0.85f)));
 		hud.AddChild(MakeLabel("神麤詭末 · 演武录", new Vector2(46, 1010), new Vector2(330, 24), 14, new Color(0.56f, 0.50f, 0.40f, 0.8f)));
 
 		var seal = MakePanel(new Vector2(318, 50), new Vector2(62, 62), new Color(0.52f, 0.16f, 0.18f, 0.95f), new Color(0.85f, 0.60f, 0.42f, 0.55f), 10);
@@ -487,16 +837,7 @@ public partial class Main : Node2D {
 		日志.AddThemeConstantOverride("line_separation", 4);
 	}
 
-	private void OnSingletonsOnLog(string text) {
+	private void OnSingletonsOnLog(string text, bool announcement = false) {
 		_logs.Enqueue(text);
-	}
-
-	private void OnSingletonsOnLog(string text, bool announcement) {
-		if (announcement) {
-			text = $"{年}年{月}月：{text}";
-			_announcements.Enqueue($"[center]{text.Replace("[font_size=21]", "[font_size=61]")}[/center]");
-		}
-
-		OnSingletonsOnLog(text);
 	}
 }

@@ -1,8 +1,20 @@
 [gd_scene format=3 uid="uid://dw4v2wkpco5pj"]
 
 [ext_resource type="Script" uid="uid://v7v21b68m22p" path="res://scripts/传承.cs" id="1_w1ivt"]
-[ext_resource type="Shader" uid="uid://bdpu0pmlfkhpd" path="res://assets/circle.gdshader" id="2_kicxu"]
+[ext_resource type="Shader" path="res://assets/circle.gdshader" id="2_kicxu"]
 [ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="3_4glw6"]
+[ext_resource type="Shader" path="res://assets/ruin_aura.gdshader" id="4_aura1"]
+[ext_resource type="Shader" path="res://assets/growth_ring.gdshader" id="5_grow1"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_aura"]
+size = Vector2(132, 132)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_aura"]
+resource_local_to_scene = true
+shader = ExtResource("4_aura1")
+shader_parameter/mature = 0.0
+shader_parameter/growth = 0.0
+shader_parameter/intensity = 1.0
 
 [sub_resource type="QuadMesh" id="QuadMesh_co8i7"]
 size = Vector2(20, 20)
@@ -20,6 +32,14 @@ shader_parameter/fill_ratio = 1.0
 
 [sub_resource type="QuadMesh" id="QuadMesh_21gk8"]
 size = Vector2(40, 40)
+
+[sub_resource type="QuadMesh" id="QuadMesh_grow"]
+size = Vector2(58, 58)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_grow"]
+resource_local_to_scene = true
+shader = ExtResource("5_grow1")
+shader_parameter/progress = 0.0
 
 [sub_resource type="Curve" id="Curve_x0hyw"]
 _data = [Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
@@ -64,7 +84,12 @@ collision_mask = 15
 script = ExtResource("1_w1ivt")
 metadata/_edit_group_ = true
 
-[node name="MeshInstance2D" type="MeshInstance2D" parent="." unique_id=212469789]
+[node name="Aura" type="MeshInstance2D" parent="." unique_id=212469789]
+show_behind_parent = true
+material = SubResource("ShaderMaterial_aura")
+mesh = SubResource("QuadMesh_aura")
+
+[node name="MeshInstance2D" type="MeshInstance2D" parent="." unique_id=2124697890]
 mesh = SubResource("QuadMesh_co8i7")
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="." unique_id=720520725]
@@ -73,6 +98,11 @@ shape = SubResource("RectangleShape2D_jox80")
 [node name="MeshInstance2D2" type="MeshInstance2D" parent="." unique_id=1583110649]
 material = SubResource("ShaderMaterial_bno7y")
 mesh = SubResource("QuadMesh_21gk8")
+
+[node name="GrowthRing" type="MeshInstance2D" parent="."]
+visible = false
+material = SubResource("ShaderMaterial_grow")
+mesh = SubResource("QuadMesh_grow")
 
 [node name="GPUParticles2D" type="GPUParticles2D" parent="." unique_id=1476209071]
 emitting = false

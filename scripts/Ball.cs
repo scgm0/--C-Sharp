@@ -17,84 +17,70 @@ public partial class Ball : RigidBody2D {
 
 	private static readonly StringName FillRatioProp = "fill_ratio";
 	private static readonly StringName FontSizeProp = "font_size";
+	private static readonly StringName FontColorProp = "font_color";
 	private static readonly StringName FontOutlineColorProp = "font_outline_color";
 	private static readonly StringName SleepingProp = "sleeping";
 	private static readonly StringName FreezeProp = "freeze";
 	private static readonly StringName DisabledProp = "disabled";
-	private static readonly StringName TipTimeParam = "tip_time";
-	private static readonly StringName TipStartParam = "start_time";
-	private static readonly StringName TipDirectionParam = "direction";
 	private static readonly StringName GlowFxTimeParam = "fx_time";
 	private static readonly StringName GlowHitStartParam = "hit_start";
 	private static readonly Dictionary<string, Theme> TipThemes = new(4);
-	private static readonly Dictionary<string, Stack<Ball>> Pool = new(4);
 	private static readonly string[] RealmNames = Enum.GetNames<设定.境界>();
-	private static readonly Color TipGainColor = new(0.98f, 0.84f, 0.48f);
-	private static readonly Color TipLifeGainColor = new(0.58f, 0.92f, 0.66f);
-	private static readonly Color TipLossColor = new(1.0f, 0.48f, 0.46f);
-	private static ShaderMaterial _tipMaterial;
 	private static ShaderMaterial _glowMaterial;
 	private static QuadMesh _glowQuad;
 	private static float _tipClock;
 	private const float GlowQuadSize = 84f;
-	private const string TipShaderCode = """
-shader_type canvas_item;
-
-uniform float tip_time = 0.0;
-instance uniform float start_time = 0.0;
-instance uniform float direction = 1.0;
-
-void vertex() {
-	float progress = clamp((tip_time - start_time) / 1.5, 0.0, 1.0);
-	VERTEX.y += direction * 75.0 * progress;
-}
-
-void fragment() {
-	float elapsed = tip_time - start_time;
-	float alpha = clamp((1.5 - elapsed) / 0.5, 0.0, 1.0);
-	COLOR.a *= alpha;
-}
-""";
-	private const double TipInterval = 0.4;
 	private const int TipFontSize = 16;
 	private const int TipOutlineSize = 10;
-	private const float TipBoxLeft = -23f;
-	private const float TipBoxWidth = 46f;
+	private const float TipBoxLeft = -80f;
+	private const float TipBoxWidth = 160f;
 	private const float TipBoxHeight = 26f;
+	private const float TipHoldTime = 1.5f;
+	private const float TipFadeTime = 1.0f;
+	private const float TipCountTime = 0.35f;
+	private const float TipPushSpeed = 260f;
+	private const float TipStackStep = 28f;
+	private const float TipGainBaseY = -76f;
+	private const float TipLossBaseY = 54f;
+	private const float TipBadgeGap = 4f;
+	private const int MaxTipsPerDirection = 5;
 
 	private Theme _tipTheme;
 	private readonly Queue<TipEntry> _tipUpPool = new(8);
 	private readonly Queue<TipEntry> _tipDownPool = new(8);
-	private readonly Queue<TipRequest> _tip0S = new(8);
-	private readonly Queue<TipRequest> _tip1S = new(8);
-	private double _tip0Cooldown;
-	private double _tip1Cooldown;
-
-	private readonly struct TipRequest(string text, bool positive, Color tint) {
-		public readonly string Text = text;
-		public readonly bool Positive = positive;
-		public readonly Color Tint = tint;
-	}
+	private readonly List<TipEntry> _tipsUp = new(4);
+	private readonly List<TipEntry> _tipsDown = new(4);
 
 	private sealed class TipEntry {
 		public Label Label;
-		public Tween Tween;
-		public bool Positive;
+		public 设定.属性名 Attribute;
+		public bool Loss;
+		public double TargetValue;
+		public double DisplayValue;
+		public double AnimFrom;
+		public float AnimTime;
+		public float HoldRemaining;
+		public float FadeRemaining;
+		public float CurrentY;
+		public float TargetY;
+		public bool Fading;
 		public string LastText = "";
-		public Color LastColor;
 	}
 	private readonly List<string> _deathAnnouncements = [with(capacity: 2)];
+	private BallBadge _badge;
 	private Label _realmLabel;
 	private Label _ageLabel;
 	private Label _nameLabel;
 	private MeshInstance2D _glow;
-	private ShaderMaterial _healthMaterial;
+	private MeshInstance2D _cultivationNode;
 	private ShaderMaterial _cultivationMaterial;
 	private CollisionShape2D _collisionShape;
-	private string _ageGroupText = "";
+	private string _ageText = "";
 	private string _colorHtml = "";
 	private bool _inheritedCreated;
 	private bool _born;
+	private 设定.属性值 _tabooInherit;
+	private bool _hasTabooInherit;
 	private int _realmStyle = -1;
 	private float _cultivationFill = -1f;
 
@@ -103,6 +89,9 @@ void fragment() {
 	[Export] public string 身份;
 	[Export] public int 修为上限 = 120;
 	public bool 已死;
+	public int Generation { get; private set; } = 1;
+	/// <summary>禁地圆满化形出的灰色禁忌之球：无寿命、无修为、境界显示「禁忌」、与所有阵营（包括其他无）为敌。</summary>
+	public bool 禁忌 { get; private set; }
 	[Export] public double 资质 = 0.1;
 	public double 伤害 = 1.0;
 
@@ -110,13 +99,19 @@ void fragment() {
 		get => field;
 		set {
 			field = value;
-			if (field == 0) return;
+			if (field <= 0) return;
+			if (禁忌) {
+				// 禁忌之球没有寿命与修为，不会承受寿元/修为惩罚；伤害成长改为温和的确定性增量。
+				if (field % 10 == 0) 应用属性(设定.属性名.伤害, 0.2);
+				return;
+			}
 			if (field % 5 == 0) {
 				应用属性(设定.属性名.修为上限, Mathf.CeilToInt(修为上限 * 0.1));
 			}
 
 			if (field % 10 != 0) return;
 			应用属性(设定.属性名.寿命, -Mathf.CeilToInt(寿命 * 0.1));
+			if (已死) return;
 			应用属性(设定.属性名.修为, -修为 * 0.1);
 			应用属性(设定.属性名.伤害, 0.1 * field * (1.0 + (int)境界 * 0.1));
 		}
@@ -125,6 +120,31 @@ void fragment() {
 	public MeshInstance2D Body;
 	public Color BodyColor { get; private set; } = Colors.White;
 	public string RealmName { get; private set; } = "武徒";
+	public bool 开道者 { get; private set; }
+	private int _leaderMask;
+	private static CanvasItemMaterial _particleAddMaterial;
+	public bool AnnouncementDimmed { get; private set; }
+	private static readonly Color AnnouncementDimColor = new(0.62f, 0.64f, 0.70f, 0.82f);
+
+	/// <summary>公告高亮期间压低非目标球的视觉权重，不改动阵营色本身。</summary>
+	public void SetAnnouncementDim(bool dim) {
+		if (AnnouncementDimmed == dim) return;
+		AnnouncementDimmed = dim;
+		Modulate = dim ? AnnouncementDimColor : Colors.White;
+	}
+
+	public AnnouncementSubjectSnapshot CreateAnnouncementSubject(AnnouncementRole role = AnnouncementRole.Subject) {
+		return new AnnouncementSubjectSnapshot {
+			InstanceId = GetInstanceId(),
+			Generation = Generation,
+			Name = 名字 ?? "",
+			RealmName = RealmName,
+			FactionColor = BodyColor,
+			Role = role,
+			SnapshotPosition = GlobalPosition,
+			IsBuilding = false
+		};
+	}
 
 	[Export]
 	public 设定.境界 境界 {
@@ -146,9 +166,12 @@ void fragment() {
 			_realmLabel.AddThemeFontSizeOverride(FontSizeProp, 16 + realm * 2);
 			float tone = (float)(realm / 10.0);
 			_realmLabel.AddThemeColorOverride(FontOutlineColorProp, new Color(tone, tone, tone));
+			_realmLabel.AddThemeColorOverride(FontColorProp, Colors.White);
 			if (_glow is not null) {
 				_glow.Scale = Vector2.One * (1.0f + realm * 0.03f);
 			}
+			_badge?.ForceRefresh();
+			OnBadgeLayoutChanged();
 		}
 	}
 
@@ -156,9 +179,13 @@ void fragment() {
 	public double 修为 {
 		get => field;
 		set {
+			if (禁忌) {
+				field = 0.0;
+				return;
+			}
 			field = Mathf.Snapped(value, 0.1);
 			EnsureVisualNodes();
-			float fill = 修为上限 > 0 ? (float)(field / 修为上限 * 0.5) : 0f;
+			float fill = 修为上限 > 0 ? (float)(field / 修为上限) : 0f;
 			if (Math.Abs(fill - _cultivationFill) >= 0.002f) {
 				_cultivationFill = fill;
 				_cultivationMaterial.SetShaderParameter(FillRatioProp, fill);
@@ -174,12 +201,13 @@ void fragment() {
 	public int 寿命 {
 		get => field;
 		set {
+			if (禁忌) return;
 			field = value;
 			UpdateAgeLabel();
 			if (年龄 < field) return;
 			if (已死 || _inheritedCreated) return;
 			_inheritedCreated = true;
-			死("寿尽而亡");
+			死("寿尽而亡", DeathFxStyle.OldAge);
 			CreateInheritance(true);
 		}
 	} = 80;
@@ -187,12 +215,13 @@ void fragment() {
 	public int 年龄 {
 		get => field;
 		set {
+			if (禁忌) return;
 			field = value;
 			UpdateAgeLabel();
 			if (field < 寿命) return;
 			if (已死 || _inheritedCreated) return;
 			_inheritedCreated = true;
-			死("寿尽而亡");
+			死("寿尽而亡", DeathFxStyle.OldAge);
 			CreateInheritance(false);
 		}
 	}
@@ -201,17 +230,14 @@ void fragment() {
 		get => field;
 		set {
 			field = value;
-			EnsureVisualNodes();
-			_healthMaterial.SetShaderParameter(FillRatioProp, field > 0 ? (double)生命 / field * 0.5 : 0.0);
 		}
 	} = 100;
 
 	public int 生命 {
 		get => field;
 		set {
-			field = Mathf.Min(value, 生命上限);
-			EnsureVisualNodes();
-			_healthMaterial.SetShaderParameter(FillRatioProp, 生命上限 > 0 ? (double)field / 生命上限 * 0.5 : 0.0);
+			field = Mathf.Max(0, Mathf.Min(value, 生命上限));
+			UpdateAgeLabel();
 		}
 	} = 100;
 
@@ -220,16 +246,16 @@ void fragment() {
 		_realmLabel = GetNode<Label>("%境界");
 		_ageLabel = GetNode<Label>("%年龄");
 		_nameLabel = GetNode<Label>("%名字");
-		_cultivationMaterial = (ShaderMaterial)GetNode<MeshInstance2D>("%修为").Material;
-		_healthMaterial = (ShaderMaterial)GetNode<MeshInstance2D>("%生命").Material;
+		_cultivationNode = GetNode<MeshInstance2D>("%修为");
+		_cultivationMaterial = (ShaderMaterial)_cultivationNode.Material;
 	}
 
 	private void UpdateAgeLabel() {
-		string group = GlData.GetAgeGroup(年龄, 寿命);
-		if (group == _ageGroupText) return;
-		_ageGroupText = group;
 		EnsureVisualNodes();
-		_ageLabel.Text = group;
+		string text = 禁忌 ? $"生命 {生命}" : $"{GlData.GetAgeGroup(年龄, 寿命)}·{生命}";
+		if (text == _ageText) return;
+		_ageText = text;
+		_ageLabel.Text = text;
 	}
 
 	private string ColorHtml {
@@ -243,12 +269,13 @@ void fragment() {
 
 	public override void _Ready() {
 		Body = GetNode<MeshInstance2D>("Body");
-		BodyColor = 设定.阵营[身份];
+		BodyColor = 设定.阵营.TryGetValue(身份 ?? "", out var bodyColor) ? bodyColor : 设定.阵营[设定.禁忌阵营];
 		Body.Modulate = BodyColor;
 		_colorHtml = BodyColor.ToHtml();
 		CreateGlow();
 		EnsureVisualNodes();
 		UpdateAgeLabel();
+		if (禁忌) ApplyTabooVisuals();
 		_nameLabel.Text = 名字;
 		Name = 名字;
 		_collisionShape = GetNode<CollisionShape2D>("CollisionShape2D");
@@ -289,6 +316,108 @@ void fragment() {
 		_glow?.SetInstanceShaderParameter(GlowHitStartParam, _tipClock);
 	}
 
+	/// <summary>
+	/// 标记为禁忌之球（可在入树前安全调用）：归入「无」阵营，禁用修为。节点外观与继承属性在 ApplyTabooAfterReady 中完成。
+	/// </summary>
+	public void ConfigureTaboo(设定.属性值 inherit) {
+		禁忌 = true;
+		身份 = 设定.禁忌阵营;
+		_tabooInherit = inherit;
+		_hasTabooInherit = true;
+		修为上限 = 0;
+		修为 = 0.0;
+		累计修为 = 0;
+		开道者 = false;
+		_leaderMask = 0;
+		if (_badge is not null) _badge.SetState(false, 0);
+	}
+
+	private void ApplyTabooVisuals() {
+		EnsureVisualNodes();
+		if (_realmLabel is not null) {
+			_realmLabel.Text = 设定.禁忌境界名;
+			_realmLabel.AddThemeFontSizeOverride(FontSizeProp, 20);
+			_realmLabel.AddThemeColorOverride(FontOutlineColorProp, new Color(0.10f, 0.11f, 0.14f));
+			_realmLabel.AddThemeColorOverride(FontColorProp, new Color(0.90f, 0.92f, 0.96f));
+		}
+		if (_cultivationNode is not null) _cultivationNode.Visible = false;
+		_ageLabel ??= GetNode<Label>("%年龄");
+		_ageLabel.Visible = true;
+		_ageText = $"生命 {生命}";
+		_ageLabel.Text = _ageText;
+		if (_glow is not null) {
+			_glow.Scale = Vector2.One * 1.25f;
+			_glow.Modulate = new Color(0.78f, 0.82f, 0.92f, 1f);
+		}
+		if (Body is not null) Body.Modulate = BodyColor;
+	}
+
+	/// <summary>入树并完成 _Ready 后应用禁忌球的完整外观与继承属性（由 Main.SpawnTaboo 通过 Ready 回调或立即调用）。</summary>
+	public void ApplyTabooAfterReady() {
+		if (!禁忌) return;
+		EnsureVisualNodes();
+		Body ??= GetNode<MeshInstance2D>("Body");
+		BodyColor = 设定.阵营[设定.禁忌阵营];
+		_colorHtml = BodyColor.ToHtml();
+		if (Body is not null) Body.Modulate = BodyColor;
+		if (_hasTabooInherit) {
+			var inherit = _tabooInherit;
+			double apt = inherit.资质 is double a && double.IsFinite(a) ? a : 0.1;
+			double dmg = inherit.伤害 is double d && double.IsFinite(d) ? d : 1.0;
+			double life = inherit.生命 is double l && double.IsFinite(l) ? l : 0.0;
+			// 内部境界用于沿用武圣级战力系数；显示层随后覆盖为「禁忌」。
+			// 属性直接继承禁地遗泽，不再额外乘 1.2；极端大数值仍可由长局中的累加成长自然产生，不设硬上限、不引入随机暴击。
+			境界 = 设定.境界.武圣;
+			RealmName = 设定.禁忌境界名;
+			资质 = Mathf.Max(apt, 0.1);
+			伤害 = Mathf.Max(dmg, 1.0);
+			int hp = Mathf.Max(100, Mathf.CeilToInt(life + 80.0));
+			生命上限 = hp;
+			生命 = hp;
+			_tipTheme = GetTipTheme(身份, BodyColor);
+		}
+		UpdateAgeLabel();
+		ApplyTabooVisuals();
+	}
+
+	private void UpdateBadge() {
+		if (!开道者 && _leaderMask == 0) {
+			_badge?.SetState(false, 0);
+		} else {
+			if (_badge is null) {
+				_badge = new BallBadge {
+					Name = "SpecialBadge",
+					ZIndex = 11
+				};
+			}
+			if (_badge.GetParent() is null) {
+				AddChild(_badge);
+			}
+			_badge.SetState(开道者, _leaderMask);
+		}
+	}
+
+	/// <summary>由 Main 在榜单刷新后设置榜首标识位（1=境界，2=杀戮，4=资质）。禁忌之球不参与榜单与身份牌。</summary>
+	public void SetLeaderBadges(int mask) {
+		if (禁忌) mask = 0;
+		if (_leaderMask == mask) return;
+		_leaderMask = mask;
+		UpdateBadge();
+	}
+
+	/// <summary>境界标签相对球心的顶部坐标，供下方/上方身份牌定位。</summary>
+	public float GetRealmLabelTopLocal() {
+		return _realmLabel is not null ? _realmLabel.Position.Y : -50f;
+	}
+
+	/// <summary>身份牌显示、隐藏或上下翻面时重排属性提示，避免遮挡。</summary>
+	public void OnBadgeLayoutChanged() {
+		if (_tipsUp.Count == 0 && _tipsDown.Count == 0) return;
+		RelayoutTips(false);
+		RelayoutTips(true);
+		SetPhysicsProcess(true);
+	}
+
 	private void HitFeedback(Ball 敌人) {
 		var contact = (GlobalPosition + 敌人.GlobalPosition) * 0.5f;
 		var color = BodyColor.Lerp(敌人.BodyColor, 0.5f).Lightened(0.2f);
@@ -297,9 +426,12 @@ void fragment() {
 		敌人.PlayGlowPulse();
 	}
 
+	private bool IsCombatReady => !已死 && GodotObject.IsInstanceValid(this) && IsInsideTree();
+
 	private void OnBodyEntered(Node body) {
-		if (已死 || body is not Ball 敌人 || 敌人.已死) return;
-		if (身份 == 敌人.身份) return;
+		if (!IsCombatReady || body is not Ball 敌人 || !敌人.IsCombatReady) return;
+		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营仍不互相攻击。
+		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) return;
 		var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
 		var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
 		if (速度 > 敌速) {
@@ -332,81 +464,145 @@ void fragment() {
 	}
 
 	public override void _PhysicsProcess(double delta) {
-		if (_tip0Cooldown > 0) _tip0Cooldown -= delta;
-		if (_tip1Cooldown > 0) _tip1Cooldown -= delta;
-
-		if (_tip0S.Count > 0 && _tip0Cooldown <= 0) {
-			ShowTip(_tip0S.Dequeue());
-			_tip0Cooldown = TipInterval;
-		}
-
-		if (_tip1S.Count > 0 && _tip1Cooldown <= 0) {
-			ShowTip(_tip1S.Dequeue());
-			_tip1Cooldown = TipInterval;
-		}
-
-		if (_tip0S.Count == 0 && _tip1S.Count == 0 && _tip0Cooldown <= 0 && _tip1Cooldown <= 0) {
+		float dt = (float)delta;
+		UpdateTipStack(_tipsUp, false, dt);
+		UpdateTipStack(_tipsDown, true, dt);
+		if (_tipsUp.Count == 0 && _tipsDown.Count == 0) {
 			SetPhysicsProcess(false);
 		}
 	}
 
-	private void ClearPendingTips() {
-		_tip0S.Clear();
-		_tip1S.Clear();
+	private void UpdateTipStack(List<TipEntry> tips, bool loss, float dt) {
+		for (int i = tips.Count - 1; i >= 0; i--) {
+			TipEntry entry = tips[i];
+			if (entry.AnimTime < TipCountTime) {
+				entry.AnimTime += dt;
+				float t = Mathf.Clamp(entry.AnimTime / TipCountTime, 0f, 1f);
+				float eased = 1f - (1f - t) * (1f - t);
+				entry.DisplayValue = entry.AnimFrom + (entry.TargetValue - entry.AnimFrom) * eased;
+				if (t >= 1f) {
+					entry.DisplayValue = entry.TargetValue;
+				}
+				UpdateTipText(entry);
+			} else if (!entry.Fading) {
+				entry.HoldRemaining -= dt;
+				if (entry.HoldRemaining <= 0f) {
+					entry.Fading = true;
+					entry.FadeRemaining = TipFadeTime;
+				}
+			}
+			if (entry.Fading) {
+				entry.FadeRemaining -= dt;
+				float alpha = Mathf.Clamp(entry.FadeRemaining / TipFadeTime, 0f, 1f);
+				entry.Label.Modulate = new Color(1f, 1f, 1f, alpha);
+				if (entry.FadeRemaining <= 0f) {
+					tips.RemoveAt(i);
+					RelayoutTips(loss);
+					ReleaseTip(entry);
+					continue;
+				}
+			}
+			if (!Mathf.IsEqualApprox(entry.CurrentY, entry.TargetY)) {
+				entry.CurrentY = Mathf.MoveToward(entry.CurrentY, entry.TargetY, TipPushSpeed * dt);
+				entry.Label.Position = GetTipPosition(entry);
+			}
+		}
 	}
 
-	public void 过月() { 修为 += 资质; }
+	private void ClearPendingTips() {
+		for (int i = 0; i < _tipsUp.Count; i++) {
+			ReleaseTip(_tipsUp[i]);
+		}
+		for (int i = 0; i < _tipsDown.Count; i++) {
+			ReleaseTip(_tipsDown[i]);
+		}
+		_tipsUp.Clear();
+		_tipsDown.Clear();
+	}
 
-	public void 过年() { 年龄 += 1; }
+	public void 过月() {
+		if (禁忌) return;
+		修为 += 资质;
+	}
+
+	public void 过年() {
+		if (禁忌) return;
+		年龄 += 1;
+	}
 
 	private void 攻击(Ball 敌人) {
-		if (已死 || 敌人.已死) return;
-		var 攻击力 = Mathf.CeilToInt(15 * ((int)境界 * 1.25 + 1.0) * 伤害);
+		if (!IsCombatReady || 敌人 is null || !GodotObject.IsInstanceValid(敌人) || !敌人.IsCombatReady) return;
+		int realm = (int)境界;
+		int enemyRealm = (int)敌人.境界;
+		var 攻击力 = Mathf.CeilToInt(15 * (realm * 1.25 + 1.0) * 伤害);
+		var enemyRealmFactor = Mathf.Max(enemyRealm, 1);
 		var 收获 = Mathf.Min(Mathf.Min(
-				Mathf.Snapped(敌人.修为上限 * 0.05 * (1.0 - (int)境界 * 0.05) * (1.0 + 资质 / (1.0 + (int)境界 * 0.1)), 0.1),
-				攻击力 * (1.0 + 资质 + (int)境界 * 0.1)),
-			敌人.修为上限 * (1.0 + (int)境界 * 0.1) * (敌人.资质 / (int)境界));
+				Mathf.Snapped(敌人.修为上限 * 0.05 * Mathf.Max(1.0 - realm * 0.05, 0.05) * (1.0 + 资质 / (1.0 + realm * 0.1)), 0.1),
+				攻击力 * (1.0 + 资质 + realm * 0.1)),
+			敌人.修为上限 * (1.0 + realm * 0.1) * (敌人.资质 / enemyRealmFactor));
+		if (!double.IsFinite(收获)) 收获 = 0.0;
 		敌人.应用属性(设定.属性名.生命, -攻击力);
 		应用属性(设定.属性名.修为, 收获);
-		if (敌人.生命 > 0) return;
+		if (!敌人.IsCombatReady || 敌人.生命 > 0) return;
 
-		敌人.死(this);
-
-		击杀数++;
-
+		// 先结算击杀奖励/资质与击杀数，再宣告死亡，避免死亡后仍对被击杀者读取状态。
+		int kills = 击杀数 + 1;
 		var x = 敌人.修为上限 * 0.1;
-
-		if (境界 <= 敌人.境界) {
+		int enemyRealmForReward = enemyRealm;
+		double enemyAptitude = 敌人.资质;
+		double enemyLifeCap = 敌人.生命上限;
+		double aptitudeGain;
+		if (敌人.禁忌) {
+			// 灭杀禁忌球：按固定比例拆取遗泽，不再沿用武圣境界倍率（原本 1.5×资质会被禁地累计值放大到极端夸张）。
+			// 长局中仍可出现较大数值，但仅来自确定性成长，不添加随机暴击或爆发概率。
+			x += enemyAptitude * 0.05;
+			aptitudeGain = Mathf.Max(enemyAptitude * 0.2, 0.1);
+		} else if (realm <= enemyRealmForReward) {
 			x += 敌人.累计修为 * 0.05;
 			x += GD.RandRange(敌人.修为 * 0.7, 敌人.修为);
-			x *= 1 + (敌人.境界 - 境界) * 0.1;
-			应用属性(设定.属性名.资质,
-				Mathf.Snapped(Mathf.Max(敌人.资质 * 0.75 * (1.0 + (int)敌人.境界 * 0.1), 0.1), 0.1));
+			x *= 1 + (enemyRealmForReward - realm) * 0.1;
+			aptitudeGain = Mathf.Max(enemyAptitude * 0.75 * (1.0 + enemyRealmForReward * 0.1), 0.1);
 		} else {
-			x += 敌人.累计修为 * 0.05 / (境界 - 敌人.境界 + 1);
-			x += (1 / (double)(境界 - 敌人.境界)) * GD.RandRange(敌人.修为 * 0.5, 敌人.修为 * 0.8);
-			应用属性(设定.属性名.资质,
-				Mathf.Snapped(Mathf.Max(敌人.资质 * 0.5 / (境界 - 敌人.境界 + 1), 0.1), 0.1));
+			int diff = realm - enemyRealmForReward;
+			x += 敌人.累计修为 * 0.05 / (diff + 1);
+			x += (1.0 / diff) * GD.RandRange(敌人.修为 * 0.5, 敌人.修为 * 0.8);
+			aptitudeGain = Mathf.Max(enemyAptitude * 0.5 / (diff + 1), 0.1);
 		}
-
-		应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
+		if (!double.IsFinite(x)) x = 0.0;
+		if (!double.IsFinite(aptitudeGain)) aptitudeGain = 0.1;
+		敌人.死(this);
+		击杀数 = kills;
+		if (!IsCombatReady) return;
+		应用属性(设定.属性名.资质, Mathf.Snapped(aptitudeGain, 0.1));
+		if (!禁忌) {
+			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
+		} else {
+			// 禁忌之球杀敌可获得生命（确定性回报，受当前生命上限钳制）。
+			int missingLife = 生命上限 - 生命;
+			if (missingLife > 0) {
+				int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.2 + enemyRealmForReward * 8.0);
+				if (lifeGain > 0) 应用属性(设定.属性名.生命, Mathf.Min(lifeGain, missingLife));
+			}
+		}
 	}
 
 	private void 死(Ball 敌人) {
-		if (敌人 == this || 已死) return;
-		死($"被 [color={敌人.ColorHtml}][font_size=21]{敌人.名字}【{敌人.RealmName}】[/font_size][/color]杀死了");
+		if (敌人 is null || 敌人 == this || 已死) return;
+		死($"被 [color={敌人.ColorHtml}][font_size=21]{敌人.名字}【{敌人.RealmName}】[/font_size][/color]杀死了", DeathFxStyle.Combat, 敌人.BodyColor, 敌人);
 	}
 
-	public void 死(string 死因 = "") {
+	public void 死(string 死因 = "", DeathFxStyle style = DeathFxStyle.Normal, Color? accent = null, Node2D killer = null) {
 		if (已死) return;
 		已死 = true;
+		AnnouncementRegistry.MarkDead(GetInstanceId(), Generation, GlobalPosition);
 		RemoveFromGroup("武者");
 		RemoveFromGroup(身份);
 		GlData.UnregisterBall(this);
 		ClearPendingTips();
 		SetPhysicsProcess(false);
 		Body.Visible = false;
-		OnDeath(死因);
+		_badge?.Hide();
+		OnDeath(死因, style, accent ?? BodyColor, killer);
 		EmitSignal(SignalName.死亡事件, 死因);
 		SetDeferred(SleepingProp, true);
 		SetDeferred(FreezeProp, true);
@@ -415,19 +611,97 @@ void fragment() {
 		FreeAfterDelay();
 	}
 
-	private void OnDeath(string 死因) {
+	private void OnDeath(string 死因, DeathFxStyle style, Color accent, Node2D killer) {
 		if (IsInsideTree()) {
-			VisualFx.Death(GlobalPosition, BodyColor);
+			VisualFx.Death(GlobalPosition, BodyColor, style, accent, killer);
+		}
+		Color particleColor = style switch {
+			DeathFxStyle.OldAge => BodyColor.Lerp(new Color(1.0f, 0.88f, 0.55f), 0.70f).Lightened(0.25f),
+			DeathFxStyle.Combat => accent.Lerp(BodyColor, 0.30f).Lightened(0.32f),
+			DeathFxStyle.Ruin => accent.Lerp(BodyColor, 0.35f).Lightened(0.18f),
+			_ => BodyColor.Lightened(0.25f)
+		};
+		int particleAmount;
+		float particleLifetime, velocityMin, velocityMax, dampingMin, dampingMax, scaleMin, scaleMax;
+		float radialMin = 0f, radialMax = 0f, tangentialMin = 0f, tangentialMax = 0f;
+		Vector3 gravity;
+		switch (style) {
+			case DeathFxStyle.OldAge:
+				// 俯视平面：光尘缓慢向外漂散并减速停住，轻微切向漂移，无纵向运动。
+				particleAmount = 56; particleLifetime = 1.90f;
+				velocityMin = 14f; velocityMax = 42f; gravity = Vector3.Zero;
+				dampingMin = 12f; dampingMax = 30f; scaleMin = 0.055f; scaleMax = 0.15f;
+				tangentialMin = 8f; tangentialMax = 24f;
+				break;
+			case DeathFxStyle.Combat:
+				// 俯视平面：少量击碎火花向四周迸散；主体能量由 AbsorbStream 吸向对手。
+				particleAmount = 30; particleLifetime = 0.48f;
+				velocityMin = 70f; velocityMax = 190f; gravity = Vector3.Zero;
+				dampingMin = 40f; dampingMax = 95f; scaleMin = 0.03f; scaleMax = 0.085f;
+				break;
+			case DeathFxStyle.Ruin:
+				// 俯视平面：禁地引力旋涡把余烬向中心卷入（负径向加速度 + 切向旋转）。
+				particleAmount = 90; particleLifetime = 1.50f;
+				velocityMin = 60f; velocityMax = 140f; gravity = Vector3.Zero;
+				dampingMin = 2f; dampingMax = 8f; scaleMin = 0.07f; scaleMax = 0.17f;
+				radialMin = -300f; radialMax = -140f;
+				tangentialMin = 180f; tangentialMax = 340f;
+				break;
+			default:
+				// 普通死亡：平面径向火花爆散后减速消散。
+				particleAmount = 60; particleLifetime = 0.85f;
+				velocityMin = 65f; velocityMax = 150f; gravity = Vector3.Zero;
+				dampingMin = 20f; dampingMax = 55f; scaleMin = 0.05f; scaleMax = 0.12f;
+				break;
 		}
 		var par = GlData.Particles.Instantiate<GpuParticles2D>();
-		par.Emitting = true;
-		par.Modulate = BodyColor.Lightened(0.15f);
-		par.GlobalPosition = GlobalPosition;
-		par.Lifetime *= Engine.TimeScale;
+		if (par.ProcessMaterial is ParticleProcessMaterial mat) {
+			mat = (ParticleProcessMaterial)mat.Duplicate();
+			par.ProcessMaterial = mat;
+			mat.Spread = 180f;
+			mat.InitialVelocityMin = velocityMin;
+			mat.InitialVelocityMax = velocityMax;
+			mat.Gravity = gravity;
+			mat.DampingMin = dampingMin;
+			mat.DampingMax = dampingMax;
+			mat.ScaleMin = scaleMin;
+			mat.ScaleMax = scaleMax;
+			mat.RadialAccelMin = radialMin;
+			mat.RadialAccelMax = radialMax;
+			mat.TangentialAccelMin = tangentialMin;
+			mat.TangentialAccelMax = tangentialMax;
+		}
+		_particleAddMaterial ??= new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
+		par.Material = _particleAddMaterial;
+		par.Amount = particleAmount;
+		par.Lifetime = particleLifetime * Engine.TimeScale;
+		par.Explosiveness = 1f;
+		par.Randomness = 0.6f;
+		par.Modulate = particleColor;
+		par.ZIndex = 9;
 		AddSibling(par);
-		GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
-		foreach (string prefix in _deathAnnouncements) {
-			GlData.MainLog($"{prefix}{死因}", true);
+		par.GlobalPosition = GlobalPosition;
+		par.Emitting = true;
+		if (禁忌) {
+			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：禁忌陨落");
+			// 禁忌之球死亡发布专属特殊公告（与普通死亡公告区分，Main 中按 RuinAvatar 同级聚焦）。
+			GlData.Announce(
+				$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！",
+				AnnouncementKind.TabooDeath,
+				CreateAnnouncementSubject(AnnouncementRole.Victim));
+		} else {
+			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
+		}
+		int announceCount = _deathAnnouncements.Count;
+		if (announceCount > 0) {
+			var parts = new string[announceCount];
+			for (int i = 0; i < announceCount; i++) {
+				string line = $"{_deathAnnouncements[i]}{死因}";
+				parts[i] = line;
+				GlData.MainLog(line);
+			}
+			string combined = announceCount == 1 ? parts[0] : string.Join("\n", parts);
+			GlData.Announce(combined, AnnouncementKind.Death, CreateAnnouncementSubject(AnnouncementRole.Victim));
 		}
 	}
 
@@ -435,17 +709,18 @@ void fragment() {
 		await ToSignal(GetTree().CreateTimer(2, processAlways: false), Timer.SignalName.Timeout);
 		if (GodotObject.IsInstanceValid(this) && !IsQueuedForDeletion()) {
 			Visible = false;
-			ReturnToPool(this);
+			QueueFree();
 		}
 	}
 
 	private void CreateInheritance(bool multiplyDamage) {
+		if (禁忌) return;
 		var parent = GetParent();
 		if (parent is null) return;
 		Vector2 pos = GlobalPosition;
 		var cc = GlData.Inherited.Instantiate<传承>();
 		cc.名字 = 名字;
-		cc.身份 = 身份;
+		cc.身份 = 设定.阵营.ContainsKey(身份) ? 身份 : 传承.RuinIdentity;
 		int realm = (int)境界;
 		double factor = 1.0 + realm * 0.1;
 		cc.属性 = new() {
@@ -454,7 +729,8 @@ void fragment() {
 			生命 = (生命 * 0.5 + 生命上限 * 0.1) * factor,
 			伤害 = multiplyDamage ? 伤害 * factor : 伤害
 		};
-		cc.Duration = 寿命 * (1.0 + realm * 0.2) * 0.5;
+		// 寿命越短（或寿命为负）时至少保留一个很短的倒计时，避免 Tween 时长为负/零导致状态错乱。
+		cc.Duration = Mathf.Max(寿命 * (1.0 + realm * 0.2) * 0.5, 0.5);
 		Callable.From(() => {
 			if (!GodotObject.IsInstanceValid(cc)) return;
 			if (!GodotObject.IsInstanceValid(parent) || !parent.IsInsideTree()) {
@@ -462,13 +738,16 @@ void fragment() {
 				return;
 			}
 			if (cc.GetParent() is not null) return;
+			// 入树前先写入目标位置，避免场景默认 position 被物理插值成首帧闪影。
+			if (parent is Node2D parent2D) cc.Position = parent2D.ToLocal(pos);
 			parent.AddChild(cc);
 			cc.GlobalPosition = pos;
+			cc.ResetPhysicsInterpolation();
 		}).CallDeferred();
 	}
 
 	private void 突破() {
-		if (已死 || 境界 == 设定.境界.武圣) return;
+		if (禁忌 || 已死 || 境界 == 设定.境界.武圣) return;
 		if (IsInsideTree()) {
 			VisualFx.Breakthrough(GlobalPosition, BodyColor);
 			PlayGlowPulse();
@@ -485,15 +764,18 @@ void fragment() {
 			$"[color={ColorHtml}][font_size=21]{名字}[/font_size][/color] 突破了[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]：寿命【{年龄}/{寿命}】生命【{生命}/{生命上限}】修为【{修为 - old修为上限:F1}/{修为上限}】资质【{资质:F1}】伤害【{伤害:F1}】");
 		修为 -= old修为上限;
 		if (!GlData.境界组.TryAdd(境界, true)) return;
+		开道者 = true;
+		UpdateBadge();
 		var 属性 = new 设定.属性值 {
 			寿命 = (int)(寿命 * 0.2),
 			生命 = (int)(生命上限 * 0.1),
 			资质 = 0.3 * (1.0 + (int)境界 * 0.1) + (int)境界 * 0.1,
 			伤害 = 0.1 + (int)境界 * 0.02
 		};
-		GlData.MainLog(
+		GlData.Announce(
 			$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]\n寿命 +{属性.寿命} 生命 +{属性.生命} 资质 +{属性.资质:F1} 伤害 +{属性.伤害:F1}",
-			true);
+			AnnouncementKind.Breakthrough,
+			CreateAnnouncementSubject(AnnouncementRole.Subject));
 		应用属性(设定.属性名.寿命, 属性.寿命.Value);
 		应用属性(设定.属性名.生命, 属性.生命.Value);
 		应用属性(设定.属性名.资质, 属性.资质.Value);
@@ -503,84 +785,108 @@ void fragment() {
 		_deathAnnouncements.Add(x);
 	}
 
-	private void AddTip(string text, bool 正负, Color tint) {
-		if (已死) return;
-		if (!正负) {
-			_tip0S.Enqueue(new TipRequest(text, false, tint));
-		} else {
-			_tip1S.Enqueue(new TipRequest(text, true, tint));
+	private void AddTip(设定.属性名 attribute, double num) {
+		if (已死 || num == 0) return;
+		TipEntry existing = FindActiveTip(attribute);
+		if (existing is not null) {
+			existing.TargetValue += num;
+			existing.AnimFrom = existing.DisplayValue;
+			existing.AnimTime = 0f;
+			existing.HoldRemaining = TipHoldTime;
+			if (existing.Fading) {
+				existing.Fading = false;
+				existing.FadeRemaining = TipFadeTime;
+				existing.Label.Modulate = Colors.White;
+			}
+			SetPhysicsProcess(true);
+			return;
 		}
+
+		bool loss = num < 0;
+		List<TipEntry> tips = loss ? _tipsDown : _tipsUp;
+		TipEntry entry = AcquireTip(loss);
+		entry.Label.MoveToFront();
+		entry.Attribute = attribute;
+		entry.Loss = loss;
+		entry.TargetValue = num;
+		entry.DisplayValue = num;
+		entry.AnimFrom = num;
+		entry.AnimTime = TipCountTime;
+		entry.HoldRemaining = TipHoldTime;
+		entry.FadeRemaining = TipFadeTime;
+		entry.Fading = false;
+		entry.LastText = "";
+		entry.Label.Visible = true;
+		entry.Label.Modulate = Colors.White;
+		UpdateTipText(entry, true);
+		entry.CurrentY = entry.TargetY = GetTipBaseY(loss);
+		entry.Label.Position = GetTipPosition(entry);
+		entry.Label.ResetPhysicsInterpolation();
+		tips.Insert(0, entry);
+		if (tips.Count > MaxTipsPerDirection) {
+			TipEntry oldest = tips[^1];
+			tips.RemoveAt(tips.Count - 1);
+			ReleaseTip(oldest);
+		}
+		RelayoutTips(loss);
 		SetPhysicsProcess(true);
 	}
 
-	/// <summary>推进提示与光晕着色器时钟（主循环每帧调用一次）。</summary>
+	private TipEntry FindActiveTip(设定.属性名 attribute) {
+		for (int i = 0; i < _tipsUp.Count; i++) {
+			if (_tipsUp[i].Attribute == attribute) return _tipsUp[i];
+		}
+		for (int i = 0; i < _tipsDown.Count; i++) {
+			if (_tipsDown[i].Attribute == attribute) return _tipsDown[i];
+		}
+		return null;
+	}
+
+	private bool BadgeShowing => _badge is not null && _badge.GetParent() == this && _badge.IsShowing;
+
+	private float GetTipBaseY(bool loss) {
+		if (BadgeShowing) {
+			if (loss && !_badge.IsAbove) return _badge.PlateBottom + TipBadgeGap;
+			if (!loss && _badge.IsAbove) return _badge.PlateTop - TipBadgeGap - TipBoxHeight;
+		}
+		return loss ? TipLossBaseY : TipGainBaseY;
+	}
+
+	private void RelayoutTips(bool loss) {
+		List<TipEntry> tips = loss ? _tipsDown : _tipsUp;
+		if (tips.Count == 0) return;
+		float baseY = GetTipBaseY(loss);
+		float direction = loss ? 1f : -1f;
+		for (int i = 0; i < tips.Count; i++) {
+			tips[i].TargetY = baseY + direction * i * TipStackStep;
+		}
+	}
+
+	private static string FormatTipValue(double value) {
+		if (Math.Abs(value) < 0.05) {
+			value = 0.0;
+		}
+		return value >= 0 ? $"+{value:F1}" : $"{value:F1}";
+	}
+
+	private static void UpdateTipText(TipEntry entry, bool force = false) {
+		string text = $"{entry.Attribute} {FormatTipValue(entry.DisplayValue)}";
+		if (force || text != entry.LastText) {
+			entry.LastText = text;
+			entry.Label.Text = text;
+			entry.Label.Position = GetTipPosition(entry);
+		}
+	}
+
+	private static Vector2 GetTipPosition(TipEntry entry) {
+		float width = Mathf.Max(TipBoxWidth, entry.Label.Size.X);
+		return new Vector2(-width * 0.5f, entry.CurrentY);
+	}
+
+	/// <summary>推进光晕着色器时钟（主循环每帧调用一次）。</summary>
 	public static void TickTips(double delta) {
 		_tipClock += (float)delta;
-		_tipMaterial?.SetShaderParameter(TipTimeParam, _tipClock);
 		_glowMaterial?.SetShaderParameter(GlowFxTimeParam, _tipClock);
-	}
-
-	public static Ball TakeFromPool(string identity) {
-		return Pool.TryGetValue(identity, out var pool) && pool.Count > 0 ? pool.Pop() : null;
-	}
-
-	public static void ReturnToPool(Ball ball) {
-		var identity = ball.身份;
-		if (!Pool.TryGetValue(identity, out var pool)) {
-			pool = new Stack<Ball>(8);
-			Pool[identity] = pool;
-		}
-		pool.Push(ball);
-	}
-
-	public static void ClearPool() {
-		Pool.Clear();
-	}
-
-	/// <summary>复活池中的旧 Ball 节点，恢复其初始数值与视觉状态。</summary>
-	public void ResetForSpawn(string newName) {
-		_born = false;
-		_inheritedCreated = false;
-		ClearPendingTips();
-		SetPhysicsProcess(false);
-		_deathAnnouncements.Clear();
-		已死 = true;
-		年龄 = 0;
-		寿命 = 80;
-		境界 = 设定.境界.武徒;
-		修为上限 = 120;
-		修为 = 0.0;
-		生命上限 = 100;
-		生命 = 100;
-		击杀数 = 0;
-		累计修为 = 0;
-		资质 = 0.1;
-		伤害 = 1.0;
-		名字 = newName;
-		_nameLabel ??= GetNode<Label>("%名字");
-		_nameLabel.Text = newName;
-		Name = newName;
-		UpdateAgeLabel();
-		Modulate = Colors.White;
-		Body.Modulate = BodyColor;
-		Body.Visible = true;
-		Visible = true;
-		_glow?.SetInstanceShaderParameter(GlowHitStartParam, -100f);
-		Freeze = false;
-		Sleeping = false;
-		AngularVelocity = 0;
-		Rotation = 0;
-		_collisionShape ??= GetNode<CollisionShape2D>("CollisionShape2D");
-		_collisionShape.SetDeferred(DisabledProp, false);
-		已死 = false;
-	}
-
-	private static ShaderMaterial GetTipMaterial() {
-		if (_tipMaterial is not null) return _tipMaterial;
-		var shader = new Shader { Code = TipShaderCode };
-		_tipMaterial = new ShaderMaterial { Shader = shader };
-		_tipMaterial.SetShaderParameter(TipTimeParam, _tipClock);
-		return _tipMaterial;
 	}
 
 	private static Theme GetTipTheme(string identity, Color color) {
@@ -595,68 +901,42 @@ void fragment() {
 		return theme;
 	}
 
-	private void OnTipFinished(TipEntry entry) {
-		entry.Tween.Stop();
-		if (entry.Positive) {
-			_tipUpPool.Enqueue(entry);
-		} else {
-			_tipDownPool.Enqueue(entry);
-		}
+	private TipEntry AcquireTip(bool loss) {
+		Queue<TipEntry> pool = loss ? _tipDownPool : _tipUpPool;
+		return pool.Count > 0 ? pool.Dequeue() : CreateTipEntry();
 	}
 
-	private TipEntry CreateTipEntry(bool positive) {
-		float startY = positive ? 54f : -76f;
+	private TipEntry CreateTipEntry() {
 		var label = new Label {
 			ZIndex = 1,
 			Size = new Vector2(TipBoxWidth, TipBoxHeight),
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
-			Position = new Vector2(TipBoxLeft, startY),
+			MouseFilter = Control.MouseFilterEnum.Ignore,
+			Position = new Vector2(TipBoxLeft, 0f),
 			Theme = _tipTheme,
-			Material = GetTipMaterial()
+			Visible = false
 		};
 		AddChild(label);
-		label.SetInstanceShaderParameter(TipStartParam, _tipClock);
-		label.SetInstanceShaderParameter(TipDirectionParam, positive ? 1.0f : -1.0f);
-
-		var entry = new TipEntry { Label = label, Positive = positive };
-		var tween = label.CreateTween();
-		tween.SetLoops();
-		tween.TweenInterval(1.5 * Engine.TimeScale);
-		tween.TweenCallback(Callable.From(() => OnTipFinished(entry)));
-		tween.Stop();
-		entry.Tween = tween;
-		return entry;
+		return new TipEntry { Label = label };
 	}
 
-	private void ShowTip(TipRequest request) {
-		var pool = request.Positive ? _tipUpPool : _tipDownPool;
-		var entry = pool.Count > 0 ? pool.Dequeue() : CreateTipEntry(request.Positive);
-		if (entry.LastText != request.Text) {
-			entry.LastText = request.Text;
-			entry.Label.Text = request.Text;
-		}
-		if (entry.LastColor != request.Tint) {
-			entry.LastColor = request.Tint;
-			entry.Label.AddThemeColorOverride("font_color", request.Tint);
-		}
-		entry.Label.SetInstanceShaderParameter(TipStartParam, _tipClock);
-		entry.Tween.Stop();
-		entry.Tween.Play();
+	private void ReleaseTip(TipEntry entry) {
+		entry.Label.Visible = false;
+		entry.Label.Modulate = Colors.White;
+		entry.Fading = false;
+		(entry.Loss ? _tipDownPool : _tipUpPool).Enqueue(entry);
 	}
 
 	/// <summary>直接应用属性变化（避免经 Godot 信号回环调用自身），同时仍向外部发射属性事件信号。</summary>
 	public void 应用属性(设定.属性名 name, double num) {
 		if (num != 0) {
-			Color tint;
-			if (num < 0) {
-				tint = TipLossColor;
-			} else if (name is 设定.属性名.生命 or 设定.属性名.生命上限 or 设定.属性名.寿命) {
-				tint = TipLifeGainColor;
-			} else {
-				tint = TipGainColor;
+			bool tabooIgnored = 禁忌 && (name == 设定.属性名.寿命 || name == 设定.属性名.年龄 || name == 设定.属性名.修为 || name == 设定.属性名.修为上限);
+			if (tabooIgnored) {
+				EmitSignal(SignalName.属性事件, (int)name, num);
+				return;
 			}
-			AddTip($"{name} {(num > 0 ? $"+{num:F1}" : num):F1}", num < 0, tint);
+			AddTip(name, num);
 			switch (name) {
 				case 设定.属性名.寿命:
 					寿命 += (int)num;
