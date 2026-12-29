@@ -176,15 +176,28 @@ public static class AnnouncementRegistry {
 		position = snapshot.SnapshotPosition;
 
 		if (!IsPlausibleInstanceId(snapshot.InstanceId) || snapshot.Generation <= 0) return true;
+		// 禁地/传承：发布时仍在场即视为存活；只有禁地被领取、覆灭、化形释放时 DisableAndFree() 才会 MarkGone，
+		// 届时状态表才转为墓碑样式（已消失）。原实现无条件只 return true 而 alive 保持 false，
+		// 导致「禁地出世」等公告把存活状态误显示为「已消失」。
+		if (snapshot.IsBuilding) {
+			if (States.TryGetValue(snapshot.Key, out var buildingState) && buildingState.HasPosition) {
+				position = buildingState.LastPosition;
+				if (buildingState.Dead || buildingState.Gone) return true;
+			}
+			// 实例在树且未排队销毁 → 实时跟随（成长中同一个 Area2D 持续更新位置/颜色）；
+			// 已经释放但尚未收到 MarkGone 的极端情况仍视为存活，不误报「已消失」。
+			if (GodotObject.InstanceFromId(snapshot.InstanceId) is Node2D building &&
+				GodotObject.IsInstanceValid(building) && building.IsInsideTree() && !building.IsQueuedForDeletion()) {
+				liveNode = building;
+				position = building.GlobalPosition;
+			}
+			alive = true;
+			return true;
+		}
+
 		if (States.TryGetValue(snapshot.Key, out var state) && state.HasPosition) {
 			position = state.LastPosition;
 			if (state.Dead || state.Gone) return true;
-		}
-
-		if (snapshot.IsBuilding) {
-			// 禁地不再以节点身份判定存活：实例被释放/成长改色/化作独立阵营后，公告标记应固定显示在快照位置，
-			// 而不是跟着已释放或已变化的实例乱跳。（禁地在场时会通过 MarkGone 记录消失位置。）
-			return true;
 		}
 
 		if (GodotObject.InstanceFromId(snapshot.InstanceId) is Ball ball &&

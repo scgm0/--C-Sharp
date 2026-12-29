@@ -369,12 +369,12 @@ public partial class Ball : RigidBody2D {
 			double dmg = inherit.伤害 is double d && double.IsFinite(d) ? d : 1.0;
 			double life = inherit.生命 is double l && double.IsFinite(l) ? l : 0.0;
 			// 内部境界用于沿用武圣级战力系数；显示层随后覆盖为「禁忌」。
-			// 属性直接继承禁地遗泽，不再额外乘 1.2；极端大数值仍可由长局中的累加成长自然产生，不设硬上限、不引入随机暴击。
+			// 属性继承禁地遗泽并乘 1.2 倍回调（不再添加硬上限；极端大数值仍可由长局中的累加成长自然产生，不引入随机暴击）。
 			境界 = 设定.境界.武圣;
 			RealmName = 设定.禁忌境界名;
-			资质 = Mathf.Max(apt, 0.1);
-			伤害 = Mathf.Max(dmg, 1.0);
-			int hp = Mathf.Max(100, Mathf.CeilToInt(life + 80.0));
+			资质 = Mathf.Max(apt * 1.2, 0.1);
+			伤害 = Mathf.Max(dmg * 1.2, 1.0);
+			int hp = Mathf.Max(100, Mathf.CeilToInt(life * 1.2 + 80.0));
 			生命上限 = hp;
 			生命 = hp;
 			_tipTheme = GetTipTheme(身份, BodyColor);
@@ -521,7 +521,7 @@ public partial class Ball : RigidBody2D {
 		if (IsCombatReady) 敌人.应用属性(设定.属性名.修为, otherCult);
 	}
 
-	/// <summary>境界不同：由高境界者（this，指导者）指导低境界者（受教者）。</summary>
+	/// <summary>境界不同：由高境界者（this，指导者）指导低境界者（受教者）。境界差越大，受教者收获越多、指导者收获越小。</summary>
 	private void TryCoach(Ball 受教者) {
 		if (!IsCombatReady || !受教者.IsCombatReady) return;
 		if (禁忌 || 受教者.禁忌) return;
@@ -530,8 +530,12 @@ public partial class Ball : RigidBody2D {
 		if (受教者._lastGuidedYear == year) return;
 		受教者._lastGuidedYear = year;
 
-		double learnerCult = SafeGain(受教者.修为上限 * 0.03 + 受教者.资质 * 1.0);
-		double guideCult = SafeGain(修为上限 * 0.005 + 资质 * 0.25);
+		int realmDiff = Mathf.Max((int)境界 - (int)受教者.境界, 1);
+		// 境界差每多 1 重：受教者系数 +0.5，指导者系数 ×0.7（差 1 重时为 1.0，之后递减）。
+		double learnerFactor = 1.0 + 0.5 * (realmDiff - 1);
+		double guideFactor = Mathf.Pow(0.7, realmDiff - 1);
+		double learnerCult = SafeGain((受教者.修为上限 * 0.03 + 受教者.资质 * 1.0) * learnerFactor);
+		double guideCult = SafeGain((修为上限 * 0.005 + 资质 * 0.25) * guideFactor);
 
 		var contact = (GlobalPosition + 受教者.GlobalPosition) * 0.5f;
 		VisualFx.Friendly(contact, BodyColor, true);
@@ -541,7 +545,8 @@ public partial class Ball : RigidBody2D {
 		// 受教者先受益（修为/生命），再给指导者少量「教学相长」修为回报（不增长生命与资质）。
 		if (受教者.IsCombatReady) {
 			受教者.应用属性(设定.属性名.修为, learnerCult);
-			if (受教者.IsCombatReady) RestoreLife(受教者, 0.02);
+			// 受教者的额外生命恢复同样随境界差变化（差 1 重为 2%，此后随受教系数递增）。
+			if (受教者.IsCombatReady) RestoreLife(受教者, 0.02 * learnerFactor);
 		}
 		if (IsCombatReady) {
 			应用属性(设定.属性名.修为, guideCult);
@@ -671,11 +676,17 @@ public partial class Ball : RigidBody2D {
 		if (!禁忌) {
 			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
 		} else {
-			// 禁忌之球杀敌可获得生命（确定性回报，受当前生命上限钳制）。
-			int missingLife = 生命上限 - 生命;
-			if (missingLife > 0) {
-				int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.2 + enemyRealmForReward * 8.0);
-				if (lifeGain > 0) 应用属性(设定.属性名.生命, Mathf.Min(lifeGain, missingLife));
+			// 禁忌之球杀敌回复生命（确定性回报）；回复溢出值同步增加生命上限，避免溢出浪费。
+			int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.2 + enemyRealmForReward * 8.0);
+			if (lifeGain > 0) {
+				int missingLife = Mathf.Max(生命上限 - 生命, 0);
+				int healed = Mathf.Min(lifeGain, missingLife);
+				if (healed > 0) 应用属性(设定.属性名.生命, healed);
+				int overflow = lifeGain - healed;
+				if (overflow > 0) {
+					应用属性(设定.属性名.生命上限, overflow);
+					应用属性(设定.属性名.生命, overflow);
+				}
 			}
 		}
 	}
