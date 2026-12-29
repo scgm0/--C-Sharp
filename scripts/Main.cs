@@ -73,6 +73,8 @@ public partial class Main : Node2D {
 		_sceneTree.Paused = false;
 		_ending = false;
 		GlData.ResetSession();
+		年 = 0;
+		月 = 1;
 		GlData.Instance.Log += OnSingletonsOnLog;
 		GlData.Instance.Announcement += OnAnnouncement;
 
@@ -448,6 +450,7 @@ public partial class Main : Node2D {
 		if (月 == 13) {
 			月 = 1;
 			年 += 1;
+			GlData.当前年 = 年;
 			for (int i = 0; i < balls.Count; ) {
 				var ball = balls[i];
 				ball.过年();
@@ -700,7 +703,7 @@ public partial class Main : Node2D {
 
 		hud.AddChild(MakeRect(new Vector2(46, 532), new Vector2(318, 1), new Color(1f, 1f, 1f, 0.08f)));
 		hud.AddChild(MakeLabel("观战指南", new Vector2(46, 548), new Vector2(240, 24), 17, new Color(0.62f, 0.68f, 0.80f, 0.85f)));
-		string[] guideLines = ["圆环 · 修为   标签 · 年龄与生命", "金印·开道者  金冠/双剑/玉璧·榜首", "同道相逢，强者夺其修为", "寿尽身死，可留传承", "每逢五载，新武者出世", "禁地圆满化形，禁忌降世与万色为敌"];
+		string[] guideLines = ["圆环 · 修为   标签 · 年龄与生命", "金印·开道者  金冠/双剑/玉璧·榜首", "同道相逢，强者夺其修为", "同境切磋，异境指导，受教者每年一次", "寿尽身死，可留传承", "每逢五载，新武者出世", "禁地圆满化形，禁忌降世与万色为敌"];
 		for (int i = 0; i < guideLines.Length; i++) {
 			hud.AddChild(MakeLabel(guideLines[i], new Vector2(46, 584 + i * 32), new Vector2(330, 28), 17, new Color(0.76f, 0.79f, 0.85f, 0.9f)));
 		}

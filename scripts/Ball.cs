@@ -66,7 +66,8 @@ public partial class Ball : RigidBody2D {
 		public bool Fading;
 		public string LastText = "";
 	}
-	private readonly List<string> _deathAnnouncements = [with(capacity: 2)];
+	// 一名武者可能先后成为多个境界的首位突破者（开道者）；死亡公告中按境界顺序合并展示。
+	private readonly List<string> _founderRealms = [with(capacity: 4)];
 	private BallBadge _badge;
 	private Label _realmLabel;
 	private Label _ageLabel;
@@ -79,6 +80,8 @@ public partial class Ball : RigidBody2D {
 	private string _colorHtml = "";
 	private bool _inheritedCreated;
 	private bool _born;
+	private int _lastSparYear = -1;
+	private int _lastGuidedYear = -1;
 	private 设定.属性值 _tabooInherit;
 	private bool _hasTabooInherit;
 	private int _realmStyle = -1;
@@ -430,8 +433,11 @@ public partial class Ball : RigidBody2D {
 
 	private void OnBodyEntered(Node body) {
 		if (!IsCombatReady || body is not Ball 敌人 || !敌人.IsCombatReady) return;
-		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营仍不互相攻击。
-		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) return;
+		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营互不伤害，但会切磋/指导。
+		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) {
+			FriendlyEncounter(敌人);
+			return;
+		}
 		var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
 		var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
 		if (速度 > 敌速) {
@@ -451,6 +457,94 @@ public partial class Ball : RigidBody2D {
 		if (速度.Equals(敌速) && (int)境界 == (int)敌人.境界) {
 			HitFeedback(敌人);
 			攻击(敌人);
+		}
+	}
+
+	/// <summary>
+	/// 同阵营（四色相同）碰撞：同境界为「切磋」，境界不同由高境界者「指导」低境界者。
+	/// 节流：每颗球每年至多切磋一次；每名受教者每年至多受教一次（指导者每次成功指导均有收益）。
+	/// 收益全为确定性公式，不掷随机数；不扣血、不造成伤害。切磋双方与指导者只增长修为，不增长生命或资质；仅受教者额外恢复少量生命。
+	/// </summary>
+	private void FriendlyEncounter(Ball 敌人) {
+		int myRealm = (int)境界;
+		int enemyRealm = (int)敌人.境界;
+		if (myRealm == enemyRealm) {
+			TrySpar(敌人);
+			return;
+		}
+		if (myRealm > enemyRealm) {
+			TryCoach(敌人);
+		} else {
+			敌人.TryCoach(this);
+		}
+	}
+
+	private static double SafeGain(double value) {
+		if (!double.IsFinite(value)) return 0.1;
+		return Mathf.Snapped(Mathf.Max(value, 0.1), 0.1);
+	}
+
+	private double SparCultivationGain() {
+		return SafeGain(修为上限 * 0.01 + 资质 * 0.5);
+	}
+
+	/// <summary>恢复少量生命（只在实际未满血时应用），返回是否生效。</summary>
+	private bool RestoreLife(Ball target, double fraction, int minimum = 1) {
+		if (!target.IsCombatReady) return false;
+		int missing = target.生命上限 - target.生命;
+		if (missing <= 0) return false;
+		int gain = Mathf.Max(Mathf.CeilToInt(target.生命上限 * fraction), minimum);
+		gain = Mathf.Min(gain, missing);
+		if (gain <= 0) return false;
+		target.应用属性(设定.属性名.生命, gain);
+		return true;
+	}
+
+	/// <summary>同境界切磋：双方各获少量修为（不增长生命/资质），双方共享每年一次的切磋节流。</summary>
+	private void TrySpar(Ball 敌人) {
+		if (!IsCombatReady || !敌人.IsCombatReady) return;
+		if (禁忌 || 敌人.禁忌) return;
+		int year = GlData.当前年;
+		if (_lastSparYear == year || 敌人._lastSparYear == year) return;
+		_lastSparYear = year;
+		敌人._lastSparYear = year;
+
+		double selfCult = SparCultivationGain();
+		double otherCult = 敌人.SparCultivationGain();
+
+		var contact = (GlobalPosition + 敌人.GlobalPosition) * 0.5f;
+		VisualFx.Friendly(contact, BodyColor, false);
+		PlayGlowPulse();
+		敌人.PlayGlowPulse();
+
+		应用属性(设定.属性名.修为, selfCult);
+		if (IsCombatReady) 敌人.应用属性(设定.属性名.修为, otherCult);
+	}
+
+	/// <summary>境界不同：由高境界者（this，指导者）指导低境界者（受教者）。</summary>
+	private void TryCoach(Ball 受教者) {
+		if (!IsCombatReady || !受教者.IsCombatReady) return;
+		if (禁忌 || 受教者.禁忌) return;
+		int year = GlData.当前年;
+		// 受教者每年只能受教一次；指导者每次成功指导都有「教学相长」收益（由当年尚未受教的后辈数量自然限制）。
+		if (受教者._lastGuidedYear == year) return;
+		受教者._lastGuidedYear = year;
+
+		double learnerCult = SafeGain(受教者.修为上限 * 0.03 + 受教者.资质 * 1.0);
+		double guideCult = SafeGain(修为上限 * 0.005 + 资质 * 0.25);
+
+		var contact = (GlobalPosition + 受教者.GlobalPosition) * 0.5f;
+		VisualFx.Friendly(contact, BodyColor, true);
+		PlayGlowPulse();
+		受教者.PlayGlowPulse();
+
+		// 受教者先受益（修为/生命），再给指导者少量「教学相长」修为回报（不增长生命与资质）。
+		if (受教者.IsCombatReady) {
+			受教者.应用属性(设定.属性名.修为, learnerCult);
+			if (受教者.IsCombatReady) RestoreLife(受教者, 0.02);
+		}
+		if (IsCombatReady) {
+			应用属性(设定.属性名.修为, guideCult);
 		}
 	}
 
@@ -692,18 +786,34 @@ public partial class Ball : RigidBody2D {
 		} else {
 			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
 		}
-		int announceCount = _deathAnnouncements.Count;
-		if (announceCount > 0) {
-			var parts = new string[announceCount];
-			for (int i = 0; i < announceCount; i++) {
-				string line = $"{_deathAnnouncements[i]}{死因}";
-				parts[i] = line;
-				GlData.MainLog(line);
-			}
-			string combined = announceCount == 1 ? parts[0] : string.Join("\n", parts);
-			// 开道者陨落：独立事件，Main 中按特殊公告聚焦并暂停时间。
-			GlData.Announce($"开道者陨落——{combined}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
+		AnnounceFounderDeath(死因);
+	}
+
+	/// <summary>
+	/// 开道者陨落公告：同一武者可能先后成为多个境界的首位突破者。
+	/// 单境界沿用原格式；多境界时合并为一条公告，避免同一死因重复多次。
+	/// </summary>
+	private void AnnounceFounderDeath(string 死因) {
+		int count = _founderRealms.Count;
+		if (count == 0) return;
+		var realms = new List<string>(count);
+		for (int i = 0; i < count; i++) {
+			string realm = _founderRealms[i];
+			if (string.IsNullOrEmpty(realm)) continue;
+			if (!realms.Contains(realm)) realms.Add(realm);
 		}
+		if (realms.Count == 0) return;
+		string death = string.IsNullOrEmpty(死因) ? "陨落了" : 死因;
+		if (realms.Count == 1) {
+			string line = $"[color={ColorHtml}][font_size=21]【{realms[0]}】[/font_size][/color]开道者[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]{death}";
+			GlData.MainLog(line);
+			GlData.Announce($"开道者陨落——{line}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
+			return;
+		}
+		string realmText = string.Join("·", realms);
+		string merged = $"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]身兼[color={ColorHtml}][font_size=21]【{realmText}】[/font_size][/color]开道者，{death}";
+		GlData.MainLog(merged);
+		GlData.Announce($"开道者陨落——{merged}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 	}
 
 	private async void FreeAfterDelay() {
@@ -782,8 +892,7 @@ public partial class Ball : RigidBody2D {
 		应用属性(设定.属性名.资质, 属性.资质.Value);
 		应用属性(设定.属性名.伤害, 属性.伤害.Value);
 
-		var x = $"[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]开道者[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]";
-		_deathAnnouncements.Add(x);
+		_founderRealms.Add(RealmName);
 	}
 
 	private void AddTip(设定.属性名 attribute, double num) {

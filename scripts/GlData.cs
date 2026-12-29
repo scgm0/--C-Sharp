@@ -105,6 +105,9 @@ public partial class GlData : Node {
 
 	public static readonly Dictionary<设定.境界, bool> 境界组 = new(12);
 
+	/// <summary>当前对局年份（0=尚未过年；供同阵营切磋/指导的年度节流使用）。</summary>
+	public static int 当前年 { get; set; }
+
 	public static GlData Instance { get; private set; }
 
 	public override void _Notification(int what) {
@@ -153,6 +156,7 @@ public partial class GlData : Node {
 		活跃武者.Clear();
 		AnnouncementRegistry.Clear();
 		Main.SpecialTimePauseActive = false;
+		当前年 = 0;
 	}
 
 	public static void RegisterBall(Ball ball) {

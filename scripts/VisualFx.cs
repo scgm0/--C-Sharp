@@ -338,4 +338,14 @@ internal static class VisualFx {
 		Shockwave(pos, color, 20f, 84f, 0.30f, 0.12f);
 		Burst(pos, color, 16f, 52f, 0.28f, 0.23f);
 	}
+
+	/// <summary>
+	/// 同阵营切磋/指导的轻量反馈：同色小涟漪 + 少量星芒，明显弱于敌对命中的混色波纹。
+	/// coach=true 时用暖金色调提示「指导」。
+	/// </summary>
+	public static void Friendly(Vector2 pos, Color color, bool coach) {
+		var tint = coach ? color.Lerp(Gold, 0.35f).Lightened(0.18f) : color.Lightened(0.15f);
+		Shockwave(pos, tint, 10f, 46f, 0.30f, 0.10f);
+		Burst(pos, tint, 8f, 30f, 0.26f, coach ? 0.71f : 0.53f);
+	}
 }
