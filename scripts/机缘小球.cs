@@ -158,6 +158,7 @@ public partial class 机缘小球 : Node2D {
 			return;
 		}
 		float growthT = 0f;
+		// 普通机缘初始数值整体较原先提升约 2 倍（各公式系数与保底同步 ×2，属性格仍按初始值的 20% 线性叠加）。
 		if (_hasLegacy) {
 			GlData.RuinLegacySnapshot legacy = _legacy;
 			growthT = Mathf.Clamp(legacy.Growth / 24f, 0f, 1f);
@@ -165,36 +166,23 @@ public partial class 机缘小球 : Node2D {
 			double cult = Mathf.Max(legacy.Cultivation, 0.0);
 			double life = Mathf.Max(legacy.Life, 0.0);
 			double dmg = Mathf.Max(legacy.Damage, 0.0);
-			_initial灵机 = Snap1(Mathf.Max(cult * 0.5 + apt * 10.0 * (1.0 + growthT) + 20.0 * (1.0 + growthT), 10.0));
-			_initial慧根 = Snap1(Mathf.Max(apt * 0.6 + 0.5 * (1.0 + growthT), 0.1));
-			_initial续命 = Mathf.Max((float)(8.0 + (life / 100.0) * (1.0 + growthT) * 4.0), 8f);
-			_initial凝脉 = Mathf.Max((float)Mathf.Ceil(life * 0.2 * (1.0 + growthT) + 20.0 * (1.0 + growthT)), 20f);
-			_initial伤害 = Snap1(Mathf.Max(dmg * 0.2 * (1.0 + growthT), 0.5));
+			_initial灵机 = Snap1(Mathf.Max(cult * 1.0 + apt * 20.0 * (1.0 + growthT) + 40.0 * (1.0 + growthT), 20.0));
+			_initial慧根 = Snap1(Mathf.Max(apt * 1.2 + 1.0 * (1.0 + growthT), 0.2));
+			_initial续命 = Mathf.Max((float)(16.0 + (life / 100.0) * (1.0 + growthT) * 8.0), 16f);
+			_initial凝脉 = Mathf.Max((float)Mathf.Ceil(life * 0.4 * (1.0 + growthT) + 40.0 * (1.0 + growthT)), 40f);
+			_initial伤害 = Snap1(Mathf.Max(dmg * 0.4 * (1.0 + growthT), 1.0));
 		} else {
 			Main.GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgDamage, out double currentYear);
-			_initial灵机 = FormatNumber(Mathf.Max(avgCap * 0.25, 10.0));
-			_initial慧根 = FormatNumber(Mathf.Max(avgApt * 0.5 + 0.5, 0.1));
-			_initial续命 = (float)Mathf.Max(8.0 + currentYear * 0.5, 8.0);
-			_initial凝脉 = (float)Mathf.Max(Mathf.CeilToInt((float)avgCap * 0.25f + 20f), 20f);
-			_initial伤害 = FormatNumber(Mathf.Max(avgDamage * 0.2, 0.5));
+			_initial灵机 = FormatNumber(Mathf.Max(avgCap * 0.5, 20.0));
+			_initial慧根 = FormatNumber(Mathf.Max(avgApt * 1.0 + 1.0, 0.2));
+			_initial续命 = (float)Mathf.Max(16.0 + currentYear * 1.0, 16.0);
+			_initial凝脉 = (float)Mathf.Max(Mathf.CeilToInt((float)avgCap * 0.5f + 40f), 40f);
+			_initial伤害 = FormatNumber(Mathf.Max(avgDamage * 0.4, 1.0));
 			growthT = 0f;
 		}
-		double score灵机 = _initial灵机 / 30.0;
-		double score慧根 = _initial慧根 / 1.0;
-		double score续命 = _initial续命 / 10.0;
-		double score凝脉 = _initial凝脉 / 40.0;
-		OpportunityZone.机缘类型 kind;
-		if (Mathf.Max(Mathf.Max(score灵机, score慧根), Mathf.Max(score续命, score凝脉)) <= 0.0001) {
-			kind = (OpportunityZone.机缘类型)GD.RandRange(0, 3);
-		} else if (score灵机 >= score慧根 && score灵机 >= score续命 && score灵机 >= score凝脉) {
-			kind = OpportunityZone.机缘类型.灵机;
-		} else if (score慧根 >= score续命 && score慧根 >= score凝脉) {
-			kind = OpportunityZone.机缘类型.慧根;
-		} else if (score续命 >= score凝脉) {
-			kind = OpportunityZone.机缘类型.续命;
-		} else {
-			kind = OpportunityZone.机缘类型.凝脉;
-		}
+		// 机缘类型（初始属性类别）：在四类属性中等概率随机，保证每个属性都有机会成为初始属性；
+		// 具体初始数值仍由覆灭前禁地的遗泽快照按上方公式确定性换算。
+		OpportunityZone.机缘类型 kind = (OpportunityZone.机缘类型)GD.RandRange(0, 3);
 		_kind = kind;
 		switch (kind) {
 			case OpportunityZone.机缘类型.灵机:
