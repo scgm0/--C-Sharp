@@ -25,6 +25,8 @@ public partial class 禁地 : Area2D {
 	/// <summary>禁地所属的「无」阵营（化形后的禁忌之球同属此阵营，彼此也为敌）。</summary>
 	public const string RuinIdentity = 设定.禁忌阵营;
 	public const int MaxGrowth = 24;
+	/// <summary>禁地吞噬精魄的属性成长倍率：整体小幅上调遗泽积累速度。</summary>
+	private const double GrowthGainScale = 1.25;
 	/// <summary>单个刻度点亮后的常驻高亮衰减速度（每秒衰减量）。</summary>
 	private const float GrowthFlashDecay = 1.15f;
 
@@ -272,11 +274,13 @@ public partial class 禁地 : Area2D {
 		double oldCultivation = SafeValue(属性.修为);
 		double oldLife = SafeValue(属性.生命);
 		double oldDamage = SafeValue(属性.伤害);
+		// 生命/伤害成长按 (realm + 1) 结算，武徒（realm=0）时也能获得一重境界的基础成长。
+		int growthRealm = realm + 1;
 		属性 = 属性 with {
-			资质 = oldAptitude + ballAptitudeBefore * (1.0 + realm * 0.01),
-			修为 = oldCultivation + ballCultivationBefore * 0.05 * (1.0 + realm * 0.05) + ballTotalBefore * 0.01,
-			生命 = oldLife + ball.生命上限 * 0.05 * (realm * 0.1),
-			伤害 = oldDamage + ball.伤害 * (realm * 0.02)
+			资质 = oldAptitude + ballAptitudeBefore * (1.0 + realm * 0.01) * GrowthGainScale,
+			修为 = oldCultivation + (ballCultivationBefore * 0.05 * (1.0 + realm * 0.05) + ballTotalBefore * 0.01) * GrowthGainScale,
+			生命 = oldLife + ball.生命上限 * 0.05 * (growthRealm * 0.1) * GrowthGainScale,
+			伤害 = oldDamage + ball.伤害 * (growthRealm * 0.02) * GrowthGainScale
 		};
 		_growth = Mathf.Min(_growth + 1, MaxGrowth);
 		if (_growth == 1) {
