@@ -89,7 +89,7 @@ glow_normalized = true
 [node name="Main" type="Node2D" unique_id=75082609]
 oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
-"限时" = 2000
+"限时" = 3000
 
 [node name="FocusCamera" type="Camera2D" parent="." unique_id=1162072743]
 position = Vector2(960, 540)
@@ -184,7 +184,6 @@ unique_name_in_owner = true
 position = Vector2(960, 540)
 collision_layer = 1
 collision_mask = 3
-collision_priority = 1.0
 contact_monitor = true
 max_contacts_reported = 8
 linear_velocity = Vector2(0, 0)
@@ -259,18 +258,18 @@ vertical_alignment = 1
 [node name="HudTopLine" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221341]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 130
+offset_top = 130.0
 offset_right = 364.0
-offset_bottom = 131
+offset_bottom = 131.0
 mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.22)
 
 [node name="DateCaption" type="Label" parent="HudLayer/Hud" unique_id=2011221342]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 137
+offset_top = 137.0
 offset_right = 364.0
-offset_bottom = 157
+offset_bottom = 157.0
 theme_override_colors/font_color = Color(0.68, 0.74, 0.84, 0.85)
 theme_override_font_sizes/font_size = 13
 text = "限时 2000 年"
@@ -279,9 +278,9 @@ vertical_alignment = 1
 [node name="Title" type="Label" parent="HudLayer/Hud" unique_id=2011221343]
 layout_mode = 0
 offset_left = 44.0
-offset_top = 8
+offset_top = 8.0
 offset_right = 304.0
-offset_bottom = 96
+offset_bottom = 96.0
 theme_override_colors/font_color = Color(0.96, 0.92, 0.84, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.65)
 theme_override_constants/outline_size = 5
@@ -292,9 +291,9 @@ vertical_alignment = 1
 [node name="Subtitle" type="Label" parent="HudLayer/Hud" unique_id=2011221344]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 92
+offset_top = 92.0
 offset_right = 286.0
-offset_bottom = 120
+offset_bottom = 120.0
 theme_override_colors/font_color = Color(0.8, 0.73, 0.58, 0.8)
 theme_override_font_sizes/font_size = 18
 text = "— 以球载道 —"
@@ -303,9 +302,9 @@ vertical_alignment = 1
 [node name="Seal" type="Panel" parent="HudLayer/Hud" unique_id=2011221345]
 layout_mode = 0
 offset_left = 318.0
-offset_top = 10
+offset_top = 10.0
 offset_right = 380.0
-offset_bottom = 72
+offset_bottom = 72.0
 mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_seal")
 
@@ -325,9 +324,9 @@ vertical_alignment = 1
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 44.0
-offset_top = 156
+offset_top = 156.0
 offset_right = 380.0
-offset_bottom = 210
+offset_bottom = 210.0
 theme_override_colors/font_color = Color(0.96, 0.93, 0.86, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.8)
 theme_override_constants/outline_size = 2
@@ -338,9 +337,9 @@ vertical_alignment = 1
 [node name="YearProgressTrack" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221347]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 222
+offset_top = 222.0
 offset_right = 364.0
-offset_bottom = 224
+offset_bottom = 224.0
 mouse_filter = 2
 color = Color(1, 1, 1, 0.1)
 
@@ -348,18 +347,18 @@ color = Color(1, 1, 1, 0.1)
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 46.0
-offset_top = 222
+offset_top = 222.0
 offset_right = 364.0
-offset_bottom = 224
+offset_bottom = 224.0
 mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.9)
 
 [node name="LowerDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221349]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 250
+offset_top = 250.0
 offset_right = 364.0
-offset_bottom = 251
+offset_bottom = 251.0
 mouse_filter = 2
 color = Color(1, 1, 1, 0.08)
 
@@ -440,9 +439,9 @@ unique_name_in_owner = true
 modulate = Color(1, 1, 1, 0)
 layout_mode = 0
 offset_left = 46.0
-offset_top = 234
+offset_top = 234.0
 offset_right = 376.0
-offset_bottom = 234
+offset_bottom = 234.0
 grow_horizontal = 2
 mouse_filter = 2
 theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
@@ -492,22 +491,6 @@ offset_top = 12.0
 offset_right = 366.0
 offset_bottom = 312.0
 mouse_filter = 2
-
-[node name="FpsLayer" type="CanvasLayer" parent="."]
-layer = 6
-
-[node name="FpsLabel" type="Label" parent="FpsLayer"]
-unique_name_in_owner = true
-offset_left = 1776.0
-offset_top = 1040.0
-offset_right = 1886.0
-offset_bottom = 1064.0
-mouse_filter = 2
-theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.75)
-theme_override_font_sizes/font_size = 15
-text = "FPS --"
-horizontal_alignment = 2
-vertical_alignment = 1
 
 [node name="LogTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221364]
 layout_mode = 0
@@ -858,6 +841,21 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
+[node name="FpsLayer" type="CanvasLayer" parent="." unique_id=526629992]
+layer = 6
+
+[node name="FpsLabel" type="Label" parent="FpsLayer" unique_id=207624772]
+unique_name_in_owner = true
+offset_left = 1776.0
+offset_top = 1040.0
+offset_right = 1886.0
+offset_bottom = 1064.0
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.75)
+theme_override_font_sizes/font_size = 15
+text = "FPS --"
+horizontal_alignment = 2
+vertical_alignment = 1
+
 [node name="CanvasLayer2" type="CanvasLayer" parent="." unique_id=112126332]
 layer = 2
 
@@ -884,10 +882,10 @@ theme_override_font_sizes/font_size = 30
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="TransitionLayer" type="CanvasLayer" parent="."]
+[node name="TransitionLayer" type="CanvasLayer" parent="." unique_id=901110873]
 layer = 5
 
-[node name="TransitionDim" type="ColorRect" parent="TransitionLayer"]
+[node name="TransitionDim" type="ColorRect" parent="TransitionLayer" unique_id=357917746]
 unique_name_in_owner = true
 visible = false
 anchors_preset = 15
@@ -898,10 +896,9 @@ grow_vertical = 2
 mouse_filter = 2
 color = Color(0.015, 0.02, 0.035, 1)
 
-[node name="TransitionTitle" type="Label" parent="TransitionLayer"]
+[node name="TransitionTitle" type="Label" parent="TransitionLayer" unique_id=528504843]
 unique_name_in_owner = true
 visible = false
-layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -909,7 +906,6 @@ offset_top = 330.0
 offset_bottom = -470.0
 grow_horizontal = 2
 grow_vertical = 2
-mouse_filter = 2
 theme_override_colors/font_color = Color(1, 0.88, 0.62, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
 theme_override_constants/outline_size = 12
@@ -918,10 +914,9 @@ text = "决 斗 场"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="TransitionSubtitle" type="Label" parent="TransitionLayer"]
+[node name="TransitionSubtitle" type="Label" parent="TransitionLayer" unique_id=495501321]
 unique_name_in_owner = true
 visible = false
-layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -929,7 +924,6 @@ offset_top = 480.0
 offset_bottom = -320.0
 grow_horizontal = 2
 grow_vertical = 2
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.86, 0.9, 0.96, 0.9)
 theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
 theme_override_constants/outline_size = 5
