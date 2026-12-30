@@ -91,6 +91,8 @@ public partial class OpportunityZone : Control {
 		// 命中段的序号（Pattern 下标）及它在段内的本地偏移（0..SegmentWidth，随 wrapped 坐标计算）。
 		public int SlotIndex;
 		public float LocalX;
+		// true 表示落点位于跨右边界回绕到左侧的续格（无隔墙，主格宽之后的段内偏移）。
+		public bool Wrapped;
 	}
 
 	public struct BallRequest {
@@ -262,27 +264,51 @@ public partial class OpportunityZone : Control {
 		SyncCells();
 	}
 
+	/// <summary>
+	/// 第 slotIndex 段左缘（Wrapped 边界）的计算。所有段起点都用这一个函数、同一套浮点运算，
+	/// 这样相邻卡共用同一个边界值，判定的半开区间 [b_i, b_{i+1}) 与绘制像素范围绝无缝隙/重叠。
+	/// </summary>
+	private float SegmentBoundary(int slotIndex) {
+		float shift = _rollCarry % GridWidth;
+		float acc = 0f;
+		for (int i = 0; i < slotIndex; i++) acc += Pattern[i].Width;
+		float segX = acc - shift;
+		while (segX < 0f) segX += GridWidth;
+		while (segX >= GridWidth) segX -= GridWidth;
+		return segX;
+	}
+
+	/// <summary>
+	/// 第 slotIndex 段在当前滚动量下的绘制几何：
+	/// 主格左缘 segX（= SegmentBoundary(slotIndex)）、主格可见宽 visible、
+	/// 是否跨右边界回绕到左侧（wraps，续格宽 overflow = 下一段左缘 SegmentBoundary(slot+1)）。
+	/// 跨边界时该段的圆周区间为 [segX, GridWidth) ∪ [0, overflow)；不跨时为 [segX, overflow)（overflow 即下一段左缘）。
+	/// SyncCells 绘制、TryGetSegment 判定与 ResolveLandingX 推离都走这一个函数。
+	/// </summary>
+	private void ComputeSegment(int slotIndex, out float segX, out float visible, out float overflow, out bool wraps) {
+		segX = SegmentBoundary(slotIndex);
+		float w = Pattern[slotIndex].Width;
+		visible = Mathf.Min(w, GridWidth - segX);
+		wraps = segX + w > GridWidth;
+		// overflow 语义：不跨段时为该段右边界（下一段左缘，与下一段 segX 共用同一个值保证无缝）；
+		// 跨段时为主格溢出到左侧的续格宽度（同样等于下一段左缘）。
+		overflow = SegmentBoundary((slotIndex + 1) % Pattern.Length);
+	}
+
 	/// <summary>每帧按跑马灯滚动量更新各格子节点的位置与可见宽度（从右向左）；跨边界时用续格补齐，宽度取实际可见部分。</summary>
 	private void SyncCells() {
 		if (_cells is null) return;
-		float shift = _rollCarry % GridWidth;
-		float acc = 0f;
 		for (int i = 0; i < Pattern.Length; i++) {
-			float w = Pattern[i].Width;
-			float segX = acc - shift;
-			while (segX < 0f) segX += GridWidth;
-			while (segX >= GridWidth) segX -= GridWidth;
-			float visible = Mathf.Min(w, GridWidth - segX);
+			ComputeSegment(i, out float segX, out float visible, out float overflow, out bool wraps);
 			var main = _cells[i * 2];
 			if (main is not null) {
 				main.Visible = true;
 				main.Position = new Vector2(GridLeft + segX, BandY);
 				main.Width = visible;
 			}
-			float overflow = segX + w - GridWidth;
 			var wrap = _cells[i * 2 + 1];
 			if (wrap is not null) {
-				if (overflow > 0.01f) {
+				if (wraps && overflow > 0f) {
 					wrap.Visible = true;
 					wrap.Position = new Vector2(GridLeft, BandY);
 					wrap.Width = overflow;
@@ -290,36 +316,69 @@ public partial class OpportunityZone : Control {
 					wrap.Visible = false;
 				}
 			}
-			acc += w;
 		}
 	}
 
 	/// <summary>
-	/// 按发球区局部 X 坐标找到滚动后所在的段及段内偏移。
-	/// 与 SampleAt 使用同一套 wrapped = (_rollCarry + x) mod GridWidth 坐标，保证判定、推离隔墙、特效与绘制一致。
+	/// 按发球区局部 X 坐标找到滚动绘制后所在的格子片段（与 SyncCells / OpportunityCell._Draw 同一套几何，半开区间）：
+	/// 不跨段主格 [b_i, b_{i+1})；跨段主格 [b_i, GridWidth) 与续格 [0, b_{i+1})，段内偏移接在主格可见宽之后。
+	/// wrapped 输出 true 表示落在跨边界回绕的续格上（无隔墙）。
 	/// </summary>
-	private bool TryGetSegment(float x, out int slotIndex, out float localX) {
-		float wrapped = Mathf.PosMod(_rollCarry + x, GridWidth);
-		float acc = 0f;
+	private bool TryGetSegment(float x, out int slotIndex, out float localX, out bool wrapped) {
+		// 真实绘制时球与格子都在父空间用 GridLeft + 局部 X 的 float 坐标比较（见 SyncCells 的 main.Position
+		// 与 OpportunityCell._Draw 的本地像素范围）。为消除 float 加法结合顺序带来的 1e-6 级边界错位，
+		// 判定也统一用同一个父空间坐标：globalX = GridLeft + x（球心父空间位置），与 main.Position / GridLeft（续格左缘）直接比较。
+		float globalX = GridLeft + x;
 		for (int i = 0; i < Pattern.Length; i++) {
-			float w = Pattern[i].Width;
-			if (wrapped < acc + w) {
-				slotIndex = i;
-				localX = wrapped - acc;
-				return true;
+			ComputeSegment(i, out float segX, out float visible, out float overflow, out bool wraps);
+			float mainLeft = GridLeft + segX;
+			if (wraps) {
+				// 主格：[mainLeft, mainLeft + visible)（可见宽 = GridWidth - segX），续格在父空间 [GridLeft, GridLeft + overflow)。
+				if (globalX >= mainLeft) {
+					slotIndex = i;
+					localX = globalX - mainLeft;
+					wrapped = false;
+					return true;
+				}
+				if (overflow > 0f && globalX < GridLeft + overflow) {
+					slotIndex = i;
+					localX = visible + (globalX - GridLeft);
+					wrapped = true;
+					return true;
+				}
+			} else {
+				float right = GridLeft + (overflow > segX ? overflow : GridWidth);
+				if (globalX >= mainLeft && globalX < right) {
+					slotIndex = i;
+					localX = globalX - mainLeft;
+					wrapped = false;
+					return true;
+				}
 			}
-			acc += w;
 		}
-		slotIndex = -1;
-		localX = 0f;
-		return false;
-	}
-
-	/// <summary>该段主格左缘在发球区网格局部坐标中的位置（与 SyncCells 的 segX 相同）。</summary>
-	private float SegmentStartX(int slotIndex) {
-		float acc = 0f;
-		for (int i = 0; i < slotIndex; i++) acc += Pattern[i].Width;
-		return Mathf.PosMod(acc - _rollCarry, GridWidth);
+		// 理论上各段半开区间无缝覆盖 [GridLeft, GridLeft + GridWidth)；仅当浮点加法在相邻段边界产生 1ulp 缝隙时才会走到这里。
+		// 归到最近的主格并返回有效采样，保证任意 X 都有确定的段归属（视觉上该点至多差 1ulp）。
+		int bestSlot = 0;
+		float bestSegX = 0f;
+		float bestVisible = Pattern[0].Width;
+		float bestDist = float.MaxValue;
+		for (int i = 0; i < Pattern.Length; i++) {
+			ComputeSegment(i, out float segX, out float visible, out _, out bool wraps);
+			if (wraps) continue;
+			float left = GridLeft + segX;
+			float right = left + visible;
+			float d = globalX < left ? left - globalX : globalX - right;
+			if (d < bestDist) {
+				bestDist = d;
+				bestSlot = i;
+				bestSegX = segX;
+				bestVisible = visible;
+			}
+		}
+		slotIndex = bestSlot;
+		localX = Mathf.Clamp(globalX - (GridLeft + bestSegX), 0f, bestVisible);
+		wrapped = false;
+		return true;
 	}
 
 	/// <summary>
@@ -329,16 +388,19 @@ public partial class OpportunityZone : Control {
 	/// </summary>
 	public float ResolveLandingX(float ballX) {
 		float x = Mathf.Clamp(ballX, 0f, GridWidth - 0.01f);
-		if (!TryGetSegment(x, out int slot, out float local)) return x;
-		float startX = SegmentStartX(slot);
-		float visible = Mathf.Min(Pattern[slot].Width, GridWidth - startX);
-		float wall = Mathf.Min(CellWallWidth, visible);
-		// local 与 visible 来自同一 wrapped 坐标：local < wall 必然落在主格左缘的灰隔墙内（local ≥ visible 的部分属于续格，无墙）。
+		if (!TryGetSegment(x, out int slot, out float local, out bool wrapped)) return x;
+		// 续格没有隔墙，直接保留。
+		if (wrapped) return x;
+		ComputeSegment(slot, out float segX, out float visible, out _, out _);
+		// 注意：隔墙绘制在格子本地 [0, wall) 内，其中绘制宽度 w = max(visible, 0.5)；
+		// TryGetSegment 的 local 是相对 main.Position（GridLeft+segX）的 float 差，与 OpportunityCell._Draw 里的本地坐标同一坐标系。
+		float wall = Mathf.Min(CellWallWidth, Mathf.Max(visible, 0.5f));
 		if (local < wall) {
 			const float margin = 0.01f;
-			return local < wall * 0.5f
-				? Mathf.PosMod(startX - margin, GridWidth)
-				: Mathf.PosMod(startX + wall + margin, GridWidth);
+			// 偏向隔墙左半（球心更靠左侧格子）时推到左邻格内容区（圆周回绕用 PosMod），否则推到本格右侧内容区；
+			// 若本段就在网格最左缘（segX 几乎为 0），左侧没有可见的邻格区域，直接推到右侧内容区避免跨屏跳变。
+			if (local < wall * 0.5f && segX > margin) return Mathf.PosMod(segX - margin, GridWidth);
+			return Mathf.PosMod(segX + wall + margin, GridWidth);
 		}
 		return x;
 	}
@@ -374,7 +436,7 @@ public partial class OpportunityZone : Control {
 
 	/// <summary>
 	/// 由 机缘小球 在落入格子（下缘接触条带上沿）瞬间调用：
-	/// 直接按落格采样段（SlotIndex + LocalX，与 SampleAt 同一坐标系）找到对应格子节点，
+	/// 直接按落格采样段（SlotIndex + LocalX + Wrapped，与 SampleAt 同一坐标系）找到对应格子节点，
 	/// 把闪光/涟漪特效挂在该格子上（本地坐标，随格子一起滚动）；判定属于哪段与特效永远同一格。
 	/// </summary>
 	public void NotifyBallLanded(机缘小球 ball, SegmentSample sample, float ballX, Color ballColor) {
@@ -388,10 +450,12 @@ public partial class OpportunityZone : Control {
 			OpportunityCell wrap = _cells[sample.SlotIndex * 2 + 1];
 			OpportunityCell cell = null;
 			float localX = 0f;
-			if (main is not null && main.Visible && sample.LocalX < main.Width) {
-				// 段内偏移小于主格可见宽度：主格内容区（ResolveLandingX 已把落点移出左缘隔墙）。
-				cell = main;
-				localX = sample.LocalX;
+			if (!sample.Wrapped) {
+				// 主格内容区（ResolveLandingX 已把落点移出左缘隔墙）。
+				if (main is not null && main.Visible) {
+					cell = main;
+					localX = sample.LocalX;
+				}
 			} else if (wrap is not null && wrap.Visible) {
 				// 跨右边界被截到左侧的续格：本地偏移 = 段内偏移 - 主格可见宽度。
 				cell = wrap;
@@ -434,27 +498,21 @@ public partial class OpportunityZone : Control {
 
 	/// <summary>按面板内 X 坐标采样滚动后的段落：属性格返回其机缘类型，出生格返回 IsBirth=true 与关联类型。</summary>
 	public SegmentSample SampleAt(float x) {
-		if (!TryGetSegment(x, out int slot, out float local)) {
+		float clamped = Mathf.Clamp(x, 0f, GridWidth - 0.01f);
+		if (!TryGetSegment(clamped, out int slot, out float local, out bool wrapped)) {
 			return new SegmentSample { Valid = false, IsBirth = false, Kind = 机缘类型.灵机 };
 		}
 		float w = Pattern[slot].Width;
-		float startLocal = SegmentStartX(slot);
-		机缘类型 kind;
-		if (Pattern[slot].IsBirth) {
-			int prev = (slot - 1 + Pattern.Length) % Pattern.Length;
-			while (Pattern[prev].IsBirth) prev = (prev - 1 + Pattern.Length) % Pattern.Length;
-			kind = Pattern[prev].Kind;
-		} else {
-			kind = Pattern[slot].Kind;
-		}
+		ComputeSegment(slot, out float startLocal, out _, out _, out _);
 		return new SegmentSample {
 			Valid = true,
 			IsBirth = Pattern[slot].IsBirth,
-			Kind = kind,
+			Kind = SegmentKind(slot),
 			StartX = startLocal,
 			EndX = startLocal + w,
 			SlotIndex = slot,
-			LocalX = local
+			LocalX = local,
+			Wrapped = wrapped
 		};
 	}
 
