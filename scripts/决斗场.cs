@@ -770,9 +770,16 @@ public partial class 决斗场 : Node2D {
 		}
 	}
 
+	private static readonly System.Text.RegularExpressions.Regex FontSizeTagRegex = new(@"\[/?font_size(?:=\d+)?\]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+	/// <summary>供界面/测试复用的日志 BBCode 字号清洗：去掉 font_size 开闭标签，保留颜色等其余标签。</summary>
+	public static string StripFontSizeTags(string text) => string.IsNullOrEmpty(text) ? "" : FontSizeTagRegex.Replace(text, "");
+
 	private void OnGlDataLog(string text, bool announcement = false) {
 		if (!_started || _finished || string.IsNullOrEmpty(text)) return;
-		string line = text.Replace("\n", " ").Trim();
+		// 剔除日志里为右侧纪事硬编码的字号标签（避免覆盖决斗场 feed 的 16 号排版），保留颜色标签。
+		string line = StripFontSizeTags(text);
+		line = line.Replace("\r", "").Replace("\n", "  ").Trim();
 		if (line.Length == 0) return;
 		AddFeedLine(line);
 	}

@@ -84,6 +84,7 @@ public partial class Ball : RigidBody2D {
 	private int _lastGuidedYear = -1;
 	private 设定.属性值 _tabooInherit;
 	private bool _hasTabooInherit;
+	private bool _breakingThrough;
 	private int _realmStyle = -1;
 	private float _cultivationFill = -1f;
 
@@ -193,7 +194,7 @@ public partial class Ball : RigidBody2D {
 				_cultivationFill = fill;
 				_cultivationMaterial.SetShaderParameter(FillRatioProp, fill);
 			}
-			if (field > 修为上限) {
+			if (field > 修为上限 && !_breakingThrough) {
 				突破();
 			}
 		}
@@ -273,6 +274,11 @@ public partial class Ball : RigidBody2D {
 	/// <summary>禁忌之球公告/日志中展示的属性摘要（禁忌无寿命与修为）。</summary>
 	public string FormatTabooAttributes() {
 		return $"生命【{生命}/{生命上限}】资质【{资质:F1}】攻击【{攻击:F1}】";
+	}
+
+	/// <summary>普通武者小球公告/日志中展示的属性摘要。</summary>
+	public string FormatAttributes() {
+		return $"寿命【{年龄}/{寿命}】生命【{生命}/{生命上限}】修为【{修为:F1}/{修为上限}】资质【{资质:F1}】攻击【{攻击:F1}】";
 	}
 
 	public override void _Ready() {
@@ -671,6 +677,7 @@ public partial class Ball : RigidBody2D {
 		int enemyRealmForReward = enemyRealm;
 		double enemyAptitude = 敌人.资质;
 		double enemyLifeCap = 敌人.生命上限;
+		bool enemyWasTaboo = 敌人.禁忌;
 		double aptitudeGain;
 		if (敌人.禁忌) {
 			// 灭杀禁忌球：按固定比例拆取遗泽，不再沿用武圣境界倍率（原本 1.5×资质会被禁地累计值放大到极端夸张）。
@@ -695,6 +702,12 @@ public partial class Ball : RigidBody2D {
 		if (!IsCombatReady) return;
 		应用属性(设定.属性名.资质, Mathf.Snapped(aptitudeGain, 0.1));
 		应用属性(设定.属性名.攻击, 0.1);
+		if (enemyWasTaboo && !禁忌) {
+			// 灭杀禁忌的奖励：自身修为上限减少 5%，上限更低意味着突破门槛更低、更易突破（向上取整，至少 1，保底保留 1 点上限）。
+			int capLoss = Mathf.CeilToInt(修为上限 * 0.05f);
+			capLoss = Mathf.Clamp(capLoss, 0, Mathf.Max(修为上限 - 1, 0));
+			if (capLoss > 0) 应用属性(设定.属性名.修为上限, -capLoss);
+		}
 		if (!禁忌) {
 			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
 		} else {
@@ -851,13 +864,12 @@ public partial class Ball : RigidBody2D {
 		string death = string.IsNullOrEmpty(死因) ? "陨落了" : 死因;
 		if (realms.Count == 1) {
 			string line = $"[color={ColorHtml}][font_size=21]【{realms[0]}】[/font_size][/color]开道者[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]{death}";
-			GlData.MainLog(line);
+			// Announce 本身会同时写入江湖纪事日志，不再额外 MainLog，避免同一陨落事件重复两条。
 			GlData.Announce($"开道者陨落——{line}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 			return;
 		}
 		string realmText = string.Join("·", realms);
 		string merged = $"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]身兼[color={ColorHtml}][font_size=21]【{realmText}】[/font_size][/color]开道者，{death}";
-		GlData.MainLog(merged);
 		GlData.Announce($"开道者陨落——{merged}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 	}
 
@@ -903,41 +915,71 @@ public partial class Ball : RigidBody2D {
 	}
 
 	private void 突破() {
-		if (禁忌 || 已死 || 境界 == 设定.境界.武圣) return;
-		if (IsInsideTree()) {
-			VisualFx.Breakthrough(GlobalPosition, BodyColor);
-			PlayGlowPulse();
+		if (_breakingThrough || 禁忌 || 已死 || 境界 == 设定.境界.武圣) return;
+		_breakingThrough = true;
+		try {
+			var reached = new List<string>(4);
+			var founderRealms = new List<string>(4);
+			int totalAge = 0;
+			double totalApt = 0.0;
+			int totalLife = 0;
+			double totalAtk = 0.0;
+			for (int guard = 0; guard < 16; guard++) {
+				if (禁忌 || 已死 || 境界 == 设定.境界.武圣 || 修为 <= 修为上限) break;
+				if (IsInsideTree()) {
+					VisualFx.Breakthrough(GlobalPosition, BodyColor);
+					PlayGlowPulse();
+				}
+				累计修为 += 修为上限;
+				var old修为上限 = 修为上限;
+				RemoveFromGroup(RealmName);
+				境界++;
+				AddToGroup(RealmName);
+				Mul(this, 设定.属性[境界]);
+				应用属性(设定.属性名.生命, (int)(生命上限 * 0.1));
+				应用属性(设定.属性名.资质, (int)境界 * 0.05);
+				修为 -= old修为上限;
+				reached.Add(RealmName);
+				if (!GlData.境界组.TryAdd(境界, true)) continue;
+				开道者 = true;
+				UpdateBadge();
+				var 属性 = new 设定.属性值 {
+					寿命 = (int)(寿命 * 0.2),
+					生命 = (int)(生命上限 * 0.1),
+					资质 = 0.3 * (1.0 + (int)境界 * 0.1) + (int)境界 * 0.1,
+					攻击 = 0.1 + (int)境界 * 0.02
+				};
+				if (属性.寿命.HasValue) totalAge += (int)属性.寿命.Value;
+				if (属性.生命.HasValue) totalLife += (int)属性.生命.Value;
+				if (属性.资质.HasValue) totalApt += 属性.资质.Value;
+				if (属性.攻击.HasValue) totalAtk += 属性.攻击.Value;
+				founderRealms.Add(RealmName);
+				应用属性(设定.属性名.寿命, 属性.寿命.Value);
+				应用属性(设定.属性名.生命, 属性.生命.Value);
+				应用属性(设定.属性名.资质, 属性.资质.Value);
+				应用属性(设定.属性名.攻击, 属性.攻击.Value);
+				_founderRealms.Add(RealmName);
+			}
+			if (reached.Count > 0) EmitBreakthroughLog(reached, founderRealms, totalAge, totalLife, totalApt, totalAtk);
+		} finally {
+			_breakingThrough = false;
 		}
-		累计修为 += 修为上限;
-		var old修为上限 = 修为上限;
-		RemoveFromGroup(RealmName);
-		境界++;
-		AddToGroup(RealmName);
-		Mul(this, 设定.属性[境界]);
-		应用属性(设定.属性名.生命, (int)(生命上限 * 0.1));
-		应用属性(设定.属性名.资质, (int)境界 * 0.05);
-		GlData.MainLog(
-			$"[color={ColorHtml}][font_size=21]{名字}[/font_size][/color] 突破了[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]：寿命【{年龄}/{寿命}】生命【{生命}/{生命上限}】修为【{修为 - old修为上限:F1}/{修为上限}】资质【{资质:F1}】攻击【{攻击:F1}】");
-		修为 -= old修为上限;
-		if (!GlData.境界组.TryAdd(境界, true)) return;
-		开道者 = true;
-		UpdateBadge();
-		var 属性 = new 设定.属性值 {
-			寿命 = (int)(寿命 * 0.2),
-			生命 = (int)(生命上限 * 0.1),
-			资质 = 0.3 * (1.0 + (int)境界 * 0.1) + (int)境界 * 0.1,
-			攻击 = 0.1 + (int)境界 * 0.02
-		};
-		GlData.Announce(
-			$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]\n寿命 +{属性.寿命} 生命 +{属性.生命} 资质 +{属性.资质:F1} 攻击 +{属性.攻击:F1}",
-			AnnouncementKind.Breakthrough,
-			CreateAnnouncementSubject(AnnouncementRole.Subject));
-		应用属性(设定.属性名.寿命, 属性.寿命.Value);
-		应用属性(设定.属性名.生命, 属性.生命.Value);
-		应用属性(设定.属性名.资质, 属性.资质.Value);
-		应用属性(设定.属性名.攻击, 属性.攻击.Value);
+	}
 
-		_founderRealms.Add(RealmName);
+	/// <summary>将一次属性变动触发的连续突破合并为一条日志/公告，避免多层突破重复刷屏。</summary>
+	private void EmitBreakthroughLog(List<string> reached, List<string> founderRealms, int totalAge, int totalLife, double totalApt, double totalAtk) {
+		string realmChain = string.Join("】【", reached);
+		if (founderRealms.Count > 0) {
+			string founderChain = string.Join("】【", founderRealms);
+			string text = $"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{founderChain}】[/font_size][/color]";
+			if (founderRealms.Count != reached.Count && reached.Count > 1) text += $"，连破至【{realmChain}】";
+			text += $"\n寿命 +{totalAge} 生命 +{totalLife} 资质 +{totalApt:F1} 攻击 +{totalAtk:F1}\n[font_size=18]{FormatAttributes()}[/font_size]";
+			GlData.Announce(text, AnnouncementKind.Breakthrough, CreateAnnouncementSubject(AnnouncementRole.Subject));
+			return;
+		}
+		GlData.MainLog(
+			$"[color={ColorHtml}][font_size=21]{名字} 突破了【{realmChain}】[/font_size][/color]：[font_size=18]{FormatAttributes()}[/font_size]",
+			false);
 	}
 
 	private void AddTip(设定.属性名 attribute, double num) {

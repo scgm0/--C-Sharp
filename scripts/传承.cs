@@ -145,6 +145,10 @@ public partial class 传承 : Area2D {
 		ConvertToRuin();
 	}
 
+	private static string FormatAmount(double amount) {
+		return Mathf.Abs((float)amount) < 10.0 ? amount.ToString("F1") : Mathf.Round(amount).ToString();
+	}
+
 	private static double SafeValue(double? value, double fallback = 0.0) {
 		if (value is null) return fallback;
 		double v = value.Value;
@@ -171,8 +175,10 @@ public partial class 传承 : Area2D {
 		if (cultivation != 0.0) ball.应用属性(设定.属性名.修为, cultivation);
 		if (lifeBonus != 0.0) ball.应用属性(设定.属性名.生命, lifeBonus);
 		VisualFx.Pickup(GlobalPosition, _factionModulate);
+		// 合并为一条日志并展示领取后继承者的完整属性，避免只显示名字看不到获得内容。
+		string gains = $"资质 +{FormatAmount(aptitude)} 修为 +{FormatAmount(cultivation)} 生命 +{lifeBonus}";
 		GlData.MainLog(
-			$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]继承了[color={_factionModulate.ToHtml()}][font_size=21]【{名字}】[/font_size][/color]的传承",
+			$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]继承了[color={_factionModulate.ToHtml()}][font_size=21]【{名字}】[/font_size][/color]的传承：{gains}\n[font_size=18]{ball.FormatAttributes()}[/font_size]",
 			false);
 		DisableAndFree();
 	}

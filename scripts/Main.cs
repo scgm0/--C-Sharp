@@ -9,8 +9,10 @@ public partial class Main : Node2D {
 	private static readonly NodePath ModulateAPath = "modulate:a";
 	private static readonly StringName BlinkName = "闪烁";
 	private const double LogInterval = 0.05;
+	private const int MaxLogEntries = 160;
 
 	private readonly Queue<string> _logs = new(64);
+	private readonly Queue<string> _logHistory = new(MaxLogEntries + 1);
 	private double _logCooldown;
 	private readonly List<AnnouncementData> _announcementQueue = new(8);
 	private AnnouncementData _currentAnnouncement;
@@ -120,6 +122,7 @@ public partial class Main : Node2D {
 
 		年月 = GetNode<Label>("%年月");
 		日志 = GetNode<RichTextLabel>("%日志");
+		日志.Text = "";
 		公告 = GetNode<RichTextLabel>("%公告");
 		境界榜 = GetNode<境界榜>("%境界榜");
 		杀戮榜 = GetNode<杀戮榜>("%杀戮榜");
@@ -419,14 +422,27 @@ public partial class Main : Node2D {
 	}
 
 	public override void _PhysicsProcess(double delta) {
-		if (_specialTimePaused || _ending) return;
+		if (_ending) return;
+		// 特殊时间暂停期间仍继续吐出日志，避免暂停/聚焦结束后一次性补刷大段积压记录。
 		if (_logCooldown > 0) _logCooldown -= delta;
 		if (_logs.Count > 0 && _logCooldown <= 0) {
-			日志.AppendText(_logs.Dequeue());
-			日志.AppendText("[font_size=6]\n\n[/font_size]");
+			AppendLogEntry(_logs.Dequeue());
 			_logCooldown = LogInterval;
 		}
+	}
 
+	/// <summary>追加一条江湖纪事日志并按上限裁剪最旧条目，避免长局无限增长拖慢 RichTextLabel。</summary>
+	private void AppendLogEntry(string entry) {
+		if (日志 is null || string.IsNullOrEmpty(entry)) return;
+		_logHistory.Enqueue(entry);
+		while (_logHistory.Count > MaxLogEntries) _logHistory.Dequeue();
+		// 使用自定义历史队列整体刷新：稳定裁剪头部，避免 rely on paragraph API / AppendText 无限增长。
+		var sb = new System.Text.StringBuilder(4096);
+		foreach (string line in _logHistory) {
+			if (sb.Length > 0) sb.Append('\n');
+			sb.Append(line);
+		}
+		日志.Text = sb.ToString();
 	}
 
 	private void OnAnnouncement(AnnouncementData data) {
@@ -580,6 +596,9 @@ public partial class Main : Node2D {
 		if (_ending) return;
 		_ending = true;
 		_timerNode.Stop();
+		_logs.Clear();
+		_logHistory.Clear();
+		_logCooldown = 0;
 		_announcementQueue.Clear();
 		_currentAnnouncement = null;
 		_announcementPhase = AnnouncementPhase.Idle;
@@ -873,7 +892,9 @@ public partial class Main : Node2D {
 	}
 
 	private void OnSingletonsOnLog(string text, bool announcement = false) {
-		if (_ending) return;
-		_logs.Enqueue(text);
+		if (_ending || string.IsNullOrEmpty(text)) return;
+		// 统一日志字号：右侧纪事正文为 16 号，将公告高亮用的 21 号映射为 18 号，避免同屏字号突兀。
+		string normalized = text.Replace("[font_size=21]", "[font_size=18]");
+		_logs.Enqueue($"{年}年{月}月：{normalized}");
 	}
 }

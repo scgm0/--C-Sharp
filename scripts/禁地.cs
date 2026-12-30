@@ -236,19 +236,22 @@ public partial class 禁地 : Area2D {
 		if (lifePenalty != 0f) ball.应用属性(设定.属性名.生命, -lifePenalty);
 
 		if (ball.生命 > 0) {
-			// 闯入但未陨落：禁地覆灭（公告与日志必发）；每次禁地覆灭机缘发球区投一颗球（携带遗泽快照）。
+			// 闯入但未陨落：禁地覆灭（公告与日志合并为一条）；每次禁地覆灭机缘发球区投一颗球（携带遗泽快照）。
 			_depleting = true;
 			if (_timerTween is not null && _timerTween.IsValid()) _timerTween.Kill();
 			var ruinSnapshot = CreateAnnouncementSubject(AnnouncementRole.Ruin);
 			var ballSnapshot = ball.CreateAnnouncementSubject(AnnouncementRole.Killer);
 			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
 			DisableAndFree();
+			// 覆灭禁地的奖励：闯入者修为上限减少 2%，上限更低意味着突破门槛更低、更易突破（向上取整，至少 1，保底保留 1 点上限）。
+			double capBefore = ball.修为上限;
+			int capLoss = ball.禁忌 ? 0 : Mathf.CeilToInt((float)(capBefore * 0.02));
+			capLoss = Mathf.Clamp(capLoss, 0, Mathf.Max(ball.修为上限 - 1, 0));
+			if (capLoss > 0) ball.应用属性(设定.属性名.修为上限, -capLoss);
+			string capNote = capLoss > 0 ? $"（修为上限 -{capLoss}，突破更易）" : "";
 			GlData.Announce(
-				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被 [color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]覆灭了",
+				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被 [color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]覆灭{capNote}",
 				AnnouncementKind.RuinDestroyed, ruinSnapshot, ballSnapshot);
-			GlData.MainLog(
-				$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]覆灭了[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地",
-				false);
 			var legacy = new GlData.RuinLegacySnapshot {
 				Name = 名字 ?? "",
 				Growth = _growth,
@@ -295,12 +298,10 @@ public partial class 禁地 : Area2D {
 		if (_growth == 1) {
 			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
 			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
+			// 合并「出世」公告与「吞噬…孕育出世」日志为一条。
 			GlData.Announce(
-				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地出世了",
+				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地吞噬[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]，孕育出世了",
 				AnnouncementKind.RuinBorn, CreateAnnouncementSubject(AnnouncementRole.Ruin));
-			GlData.MainLog(
-				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地吞噬[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]，孕育出世",
-				false);
 		} else if (_growth == MaxGrowth) {
 			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
 			RuinAvatarDescend();
