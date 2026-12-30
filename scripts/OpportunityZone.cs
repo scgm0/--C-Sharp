@@ -217,8 +217,7 @@ public partial class OpportunityZone : Control {
 	}
 
 	public override void _Ready() {
-		MouseFilter = MouseFilterEnum.Ignore;
-		Size = new Vector2(PanelWidth, PanelHeight);
+		// MouseFilter=Ignore 与 Size(372×308) 已写入 scenes/main.tscn 的 OpportunityZone 节点。
 		_clip = GetNodeOrNull<Control>("Clip");
 		if (_clip is null) {
 			_clip = new Control {

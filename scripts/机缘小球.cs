@@ -100,13 +100,7 @@ public partial class 机缘小球 : Node2D {
 		_trail = GetNodeOrNull<Line2D>("Trail");
 		_flightTrail = GetNodeOrNull<Line2D>("FlightTrail");
 		_tip = GetNodeOrNull<Label>("Tip");
-		if (_tip is not null) {
-			_tip.AddThemeFontOverride("font", ThemeDB.FallbackFont);
-			_tip.AddThemeFontSizeOverride("font_size", 16);
-			_tip.AddThemeColorOverride("font_color", Colors.White);
-			_tip.AddThemeColorOverride("font_outline_color", Colors.Black);
-			_tip.AddThemeConstantOverride("outline_size", 10);
-		}
+		// Tip 的字号(16)/白色字体/黑色描边(10)/居中/尺寸均已在 scenes/机缘小球.tscn 中配置；运行时只改文本/位置与百分比彩虹色。
 	}
 
 	/// <summary>由机缘发球区在实例化并加入场景树后调用，初始化一颗小球并开始下落。</summary>

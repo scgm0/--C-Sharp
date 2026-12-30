@@ -8,8 +8,6 @@ namespace 球武道.scripts;
 public partial class Main : Node2D {
 	private static readonly NodePath ModulateAPath = "modulate:a";
 	private static readonly StringName BlinkName = "闪烁";
-	private static readonly StringName FontColorProp = "font_color";
-	private static readonly StringName FontSizeProp = "font_size";
 	private const double LogInterval = 0.05;
 
 	private readonly Queue<string> _logs = new(64);
@@ -41,7 +39,14 @@ public partial class Main : Node2D {
 	public static bool SpecialTimePauseActive { get; internal set; }
 	private Label _introLabel;
 	private ColorRect _introRect;
-	private Label _finishLabel;
+	private 决斗场 _duelField;
+	private ColorRect _transitionDim;
+	private Label _transitionTitle;
+	private Label _transitionSubtitle;
+	private int _opportunityGiftYear = -1;
+	public 决斗场 DuelField => _duelField;
+	public bool Ending => _ending;
+	public int OpportunityGiftYear => _opportunityGiftYear;
 	private RigidBody2D _opportunityPoint;
 	private RigidBody2D[] _spawnPoints = [];
 	private Color[] _spawnPointBaseColors = [];
@@ -58,6 +63,11 @@ public partial class Main : Node2D {
 	private const float YearProgressWidth = 318f;
 	private const float IntroSeconds = 4.5f;
 	private const float IntroFadeSeconds = 0.5f;
+	private const float DuelFadeInSeconds = 0.75f;
+	private const float DuelBlackHoldSeconds = 0.35f;
+	private const float DuelFadeOutSeconds = 0.85f;
+	private const double OpportunityGiftAptitudePercent = 0.05;
+	private const double OpportunityGiftLifePercent = 0.02;
 	private static readonly string[] GuideLines = [
 		"圆环 · 修为   标签 · 年龄与生命",
 		"金印·开道者  金冠/双剑/玉璧·榜首",
@@ -66,7 +76,9 @@ public partial class Main : Node2D {
 		"寿尽身死，可留传承",
 		"每逢五载，新武者出世",
 		"禁地覆灭，机缘发球区投球定机缘",
-		"禁地圆满化形，禁忌降世与万色为敌"
+		"禁地圆满化形，禁忌降世与万色为敌",
+		"年满开启决斗场：每色取境界、伤害、当前生命最高三人，禁忌尽数入场",
+		"决斗场内禁切磋指导，场地逐步收缩，最后存活的阵营获胜"
 	];
 	private static readonly string[] FourFactions = ["红", "黄", "蓝", "绿"];
 
@@ -97,6 +109,7 @@ public partial class Main : Node2D {
 		_sceneTree = GetTree();
 		_sceneTree.Paused = false;
 		_ending = false;
+		_opportunityGiftYear = -1;
 		GlData.ResetSession();
 		年 = 0;
 		月 = 1;
@@ -117,19 +130,16 @@ public partial class Main : Node2D {
 		蓝出生点 = GetNode<RigidBody2D>("%蓝出生点");
 		绿出生点 = GetNode<RigidBody2D>("%绿出生点");
 
-		红出生点.Modulate = 设定.阵营["红"];
-		黄出生点.Modulate = 设定.阵营["黄"];
-		蓝出生点.Modulate = 设定.阵营["蓝"];
-		绿出生点.Modulate = 设定.阵营["绿"];
-
+		//出生点阵营色已写入 scenes/main.tscn 各出生点实例的 modulate。
 		_timerNode = GetNode<Timer>("Timer");
-		_timerNode.ProcessMode = ProcessModeEnum.Pausable;
 		_gameplayRoot = GetNode<StaticBody2D>("StaticBody2D");
-		_gameplayRoot.ProcessMode = ProcessModeEnum.Pausable;
 		_introRect = GetNode<ColorRect>("CanvasLayer2/ColorRect");
 		_introLabel = _introRect.GetNode<Label>("Label");
-		_finishLabel = GetNode<Label>("CanvasLayer2/Label");
 		_opportunityPoint = GetNode<RigidBody2D>("%机缘点");
+		_opportunityPoint.BodyEntered += OnOpportunityPointBodyEntered;
+		_transitionDim = GetNodeOrNull<ColorRect>("%TransitionDim");
+		_transitionTitle = GetNodeOrNull<Label>("%TransitionTitle");
+		_transitionSubtitle = GetNodeOrNull<Label>("%TransitionSubtitle");
 		_spawnPoints = [红出生点, 黄出生点, 蓝出生点, 绿出生点, _opportunityPoint];
 		_spawnPointBaseColors = [
 			红出生点.Modulate,
@@ -145,7 +155,6 @@ public partial class Main : Node2D {
 			绿出生点.GetNode<AnimationPlayer>("AnimationPlayer")
 		];
 		_opportunityAnim = _opportunityPoint.GetNodeOrNull<AnimationPlayer>("AnimationPlayer");
-		_opportunityPoint.Visible = true;
 
 		ApplyVisualStyle();
 		VisualFx.Init(this);
@@ -155,7 +164,6 @@ public partial class Main : Node2D {
 		};
 		AddChild(_announcementMarkers);
 		SetupFocusCamera();
-		公告.Modulate = new Color(1f, 1f, 1f, 0f);
 
 		ConfigureIntroLabel();
 		var tween = CreateTween();
@@ -172,18 +180,18 @@ public partial class Main : Node2D {
 		GlData.Instance?.Announcement -= OnAnnouncement;
 		GlData.RuinCollapsed -= OnRuinCollapsed;
 		GlData.TabooDied -= OnTabooDied;
+		if (_opportunityPoint is not null && GodotObject.IsInstanceValid(_opportunityPoint)) {
+			_opportunityPoint.BodyEntered -= OnOpportunityPointBodyEntered;
+		}
 		if (ReferenceEquals(Instance, this)) Instance = null;
 	}
 
 	/// <summary>开始说明阶段：显示限时规则与完整观战指南（原左侧观战指南文本移至此处）。</summary>
 	private void ConfigureIntroLabel() {
-		_introLabel.HorizontalAlignment = HorizontalAlignment.Center;
-		_introLabel.VerticalAlignment = VerticalAlignment.Center;
-		_introLabel.AddThemeFontSizeOverride(FontSizeProp, 30);
-		_introLabel.AddThemeConstantOverride("outline_size", 7);
-		_introLabel.AddThemeConstantOverride("line_spacing", 10);
+		// 字号/描边/行距/对齐/遮罩样式已写入 scenes/main.tscn 的 CanvasLayer2；
+		// 这里只运行时拼接含导出参数「限时」的规则文本。
 		var sb = new System.Text.StringBuilder(256);
-		sb.Append($"限时 {限时} 年\n修为最高者所在的阵营获胜");
+		sb.Append($"限时 {限时} 年\n年满后诸强入决斗场，最后存活的阵营获胜");
 		for (int i = 0; i < GuideLines.Length; i++) {
 			sb.Append('\n').Append(GuideLines[i]);
 		}
@@ -213,6 +221,7 @@ public partial class Main : Node2D {
 			VisualFx.Tick(delta);
 		}
 		UpdateFps(delta);
+		if (_duelField is not null) return;
 		UpdateAnnouncement(delta);
 		UpdateBallFocus();
 		UpdateFocusCamera(delta);
@@ -410,7 +419,7 @@ public partial class Main : Node2D {
 	}
 
 	public override void _PhysicsProcess(double delta) {
-		if (_specialTimePaused) return;
+		if (_specialTimePaused || _ending) return;
 		if (_logCooldown > 0) _logCooldown -= delta;
 		if (_logs.Count > 0 && _logCooldown <= 0) {
 			日志.AppendText(_logs.Dequeue());
@@ -563,6 +572,10 @@ public partial class Main : Node2D {
 		}
 	}
 
+	/// <summary>
+	/// 年满终局转场：先立即停止计时、公告、机缘发球区与出生点演出并冻结大世界，再以黑幕过渡切入决斗场。
+	/// 黑幕完全遮住时完成大世界拆卸与决斗场入场摆位，黑幕淡出显露静止的决斗场，最后解除冻结正式开战。
+	/// </summary>
 	private async void StartEndSequence() {
 		if (_ending) return;
 		_ending = true;
@@ -578,89 +591,146 @@ public partial class Main : Node2D {
 			_spawnAnims[i].Stop();
 		}
 		_opportunityAnim?.Stop();
+		_opportunityZone?.ResetZone();
+		_opportunityZone?.SetProcess(false);
 
-		Ball one = PrepareEnd();
-		if (one is null) return;
+		// 冻结大世界：参战球、出生点与机缘点全部静止，地图内动画暂停（计时与发球区已在上面停止）。
+		FreezeWorldForTransition();
 
-		await ToSignal(GetTree().CreateTimer(1.5), Timer.SignalName.Timeout);
-		if (!GodotObject.IsInstanceValid(this)) return;
-		结束(one);
-		if (!OS.HasFeature("movie")) return;
-		await ToSignal(GetTree().CreateTimer(5), Timer.SignalName.Timeout);
-		if (!GodotObject.IsInstanceValid(this)) return;
-		GetTree().Quit();
+		if (_focusCamera is not null) {
+			_focusCamera.Position = ArenaCenter;
+			_focusCamera.Zoom = Vector2.One;
+			_focusAtGoal = true;
+			_focusWasActive = false;
+		}
+
+		// 黑幕淡入（若场景缺少转场节点则直接切换）。
+		if (_transitionDim is not null) {
+			_transitionDim.Visible = true;
+			_transitionDim.Modulate = new Color(1f, 1f, 1f, 0f);
+			if (_transitionTitle is not null) {
+				_transitionTitle.Visible = true;
+				_transitionTitle.Modulate = new Color(1f, 1f, 1f, 0f);
+			}
+			if (_transitionSubtitle is not null) {
+				_transitionSubtitle.Visible = true;
+				_transitionSubtitle.Modulate = new Color(1f, 1f, 1f, 0f);
+			}
+			var tweenIn = CreateTween();
+			tweenIn.SetParallel(true);
+			tweenIn.SetTrans(Tween.TransitionType.Sine);
+			tweenIn.SetEase(Tween.EaseType.InOut);
+			tweenIn.TweenProperty(_transitionDim, "modulate:a", 1.0, DuelFadeInSeconds);
+			if (_transitionTitle is not null) tweenIn.TweenProperty(_transitionTitle, "modulate:a", 1.0, DuelFadeInSeconds);
+			if (_transitionSubtitle is not null) tweenIn.TweenProperty(_transitionSubtitle, "modulate:a", 1.0, DuelFadeInSeconds);
+			await ToSignal(tweenIn, "finished");
+			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
+		}
+
+		// 黑幕全黑时切换：隐藏大世界 HUD（年月、公告、三榜、日志、机缘发球区等），创建决斗场并摆好参赛球（保持冻结待战）。
+		if (GetNodeOrNull<CanvasLayer>("HudLayer") is CanvasLayer hudLayer) hudLayer.Visible = false;
+		if (GetNodeOrNull<CanvasLayer>("CanvasLayer2") is CanvasLayer canvasLayer2) canvasLayer2.Visible = false;
+
+		var duelScene = GD.Load<PackedScene>("res://scenes/决斗场.tscn");
+		if (duelScene is null) return;
+		_duelField = duelScene.Instantiate<决斗场>();
+		if (_duelField is null) return;
+		AddChild(_duelField);
+		_duelField.Start(地图, _gameplayRoot, deferBattle: true);
+
+		// 黑幕短暂停留展示入场标题；随后黑幕淡出显露决斗场，同时参战球自场外依次飞入各自席位。
+		bool entryStarted = false;
+		if (_transitionDim is not null) {
+			if (DuelBlackHoldSeconds > 0f) {
+				await ToSignal(GetTree().CreateTimer(DuelBlackHoldSeconds), "timeout");
+				if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
+			}
+			var tweenOut = CreateTween();
+			tweenOut.SetParallel(true);
+			tweenOut.SetTrans(Tween.TransitionType.Sine);
+			tweenOut.SetEase(Tween.EaseType.InOut);
+			tweenOut.TweenProperty(_transitionDim, "modulate:a", 0.0, DuelFadeOutSeconds);
+			if (_transitionTitle is not null) tweenOut.TweenProperty(_transitionTitle, "modulate:a", 0.0, DuelFadeOutSeconds * 0.65f);
+			if (_transitionSubtitle is not null) tweenOut.TweenProperty(_transitionSubtitle, "modulate:a", 0.0, DuelFadeOutSeconds * 0.65f);
+			if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
+				_duelField.BeginEntry();
+				entryStarted = true;
+			}
+			await ToSignal(tweenOut, "finished");
+			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
+			_transitionDim.Visible = false;
+			if (_transitionTitle is not null) _transitionTitle.Visible = false;
+			if (_transitionSubtitle is not null) _transitionSubtitle.Visible = false;
+		}
+
+		// 无黑幕兜底：直接开始入场动画（若已开始则不再重复）。
+		if (!entryStarted && _duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
+			_duelField.BeginEntry();
+		}
 	}
 
-	private static Ball PrepareEnd() {
-		var ranker = new BallRanker();
-		ranker.Load(GlData.活跃武者);
-		ranker.Sort(CompareFinalBalls);
-		var sorted = ranker.Span;
-		if (sorted.Length == 0) return null;
-		// 禁忌之球是独立事件，不参与四色常规名次；但若场上只剩禁忌之球，则由禁忌独存收场（避免结算界面空白卡死）。
-		Ball one = null;
-		for (int i = 0; i < sorted.Length; i++) {
-			if (!sorted[i].禁忌) {
-				one = sorted[i];
-				break;
-			}
+	/// <summary>年满转场开始时冻结大世界：停止球运动与地图动画，避免黑幕淡入期间世界继续变化。</summary>
+	private void FreezeWorldForTransition() {
+		var balls = GlData.活跃武者;
+		for (int i = 0; i < balls.Count; i++) {
+			var ball = balls[i];
+			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死) continue;
+			ball.Freeze = true;
+			ball.Sleeping = true;
+			ball.LinearVelocity = Vector2.Zero;
 		}
-		if (one is null) {
-			for (int i = 0; i < sorted.Length; i++) {
-				if (sorted[i] is { 禁忌: true } && !sorted[i].已死) {
-					one = sorted[i];
-					break;
-				}
-			}
+		for (int i = 0; i < _spawnPoints.Length; i++) {
+			var point = _spawnPoints[i];
+			if (point is null || !GodotObject.IsInstanceValid(point)) continue;
+			point.Freeze = true;
+			point.Sleeping = true;
+			point.LinearVelocity = Vector2.Zero;
 		}
-		if (one is null) return null;
-		for (int i = 0; i < sorted.Length; i++) {
-			var ball = sorted[i];
-			if (ball == one) {
-				ball.Sleeping = true;
-				ball.Freeze = true;
-			} else if (ball.禁忌) {
-				ball.Sleeping = true;
-				ball.Freeze = true;
-			} else if (one.禁忌 || ball.身份 != one.身份) {
-				ball.死();
-			} else {
-				ball.Sleeping = true;
-				ball.Freeze = true;
-			}
+		if (地图 is not null && GodotObject.IsInstanceValid(地图)) {
+			地图.ProcessMode = ProcessModeEnum.Disabled;
 		}
-		return one;
 	}
 
-	private static int CompareFinalBalls(Ball a, Ball b) {
-		// 禁忌之球不参与常规名次比较（气血/战力用固定排序值），仅用于 PrepareEnd 挑选四色胜者。
-		if (a.禁忌 || b.禁忌) {
-			if (a.禁忌 && b.禁忌) return 0;
-			return a.禁忌 ? 1 : -1;
-		}
-		int realm = ((int)b.境界).CompareTo((int)a.境界);
-		if (realm != 0) return realm;
-		double ratioA = a.修为上限 > 0 ? a.修为 / a.修为上限 : 0.0;
-		double ratioB = b.修为上限 > 0 ? b.修为 / b.修为上限 : 0.0;
-		return ratioB.CompareTo(ratioA);
+	/// <summary>
+	/// 机缘出生点年度馈赠：普通（非禁忌）武者小球碰到机缘出生点时，首个触碰者获得资质 +5%（向上取整到 0.1，最少 0.1）
+	/// 与回复 2% 生命；同一自然年内（按公历年月）仅第一名小球可获得，之后该年不再馈赠，次年重新开放。
+	/// 禁忌之球无法触发或获得此馈赠。
+	/// </summary>
+	private void OnOpportunityPointBodyEntered(Node body) {
+		if (_ending || body is not Ball ball) return;
+		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree() || ball.禁忌) return;
+		if (_opportunityGiftYear == 年) return;
+		_opportunityGiftYear = 年;
+
+		// 资质 +5%（按 0.1 取整，最少 0.1）。
+		double aptitudeGain = Math.Max(Mathf.Snapped(ball.资质 * OpportunityGiftAptitudePercent, 0.1), 0.1);
+		ball.应用属性(设定.属性名.资质, aptitudeGain);
+
+		// 生命回复 2%（基于生命上限，最多回满）。
+		int missing = Mathf.Max(ball.生命上限 - ball.生命, 0);
+		int heal = Mathf.Max(Mathf.CeilToInt((float)(ball.生命上限 * OpportunityGiftLifePercent)), 1);
+		int healed = Mathf.Min(heal, missing);
+		if (healed > 0) ball.应用属性(设定.属性名.生命, healed);
+
+		// 年度馈赠特效：以机缘出生点为中心的金色/武者阵营色双环 + 星芒 + 武者光晕脉冲，确保明显可见。
+		VisualFx.Friendly(ball.GlobalPosition, ball.BodyColor, true);
+		VisualFx.Pickup(ball.GlobalPosition, ball.BodyColor);
+		ball.PlayGlowPulse();
+		string lifeText = healed > 0 ? $"生命 +{healed}" : "生命已满";
+		GlData.MainLog(
+			$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]触及机缘出生点，获年度馈赠：资质 +{FormatAptitudeGift(aptitudeGain)}，{lifeText}（本年度机缘已馈赠）",
+			false);
 	}
 
-	private void 结束(Ball ball) {
-		_introRect.Visible = true;
-		_finishLabel.AddThemeColorOverride(FontColorProp, ball.BodyColor);
-		if (ball.禁忌) {
-			// 禁忌之球没有寿命与修为，结算文本不显示这两项。
-			_finishLabel.Text = $"时辰到，四色俱灭，禁忌独存！\n名字：{ball.名字}\n境界：{ball.RealmName}\n生命：{ball.生命}/{ball.生命上限}\n资质：{ball.资质:F1}\n伤害：{ball.伤害:F1}\n杀敌：{ball.击杀数}";
-			return;
-		}
-		_finishLabel.Text = $"时辰到，{ball.身份}色胜利！\n名字：{ball.名字}\n境界：{ball.RealmName}\n寿命：{ball.年龄}/{ball.寿命}\n生命：{ball.生命}/{ball.生命上限}\n修为：{ball.修为:F1}/{ball.修为上限}\n资质：{ball.资质:F1}\n伤害：{ball.伤害:F1}\n杀敌：{ball.击杀数}";
+	private static string FormatAptitudeGift(double value) {
+		return value.ToString("F1");
 	}
 
 	/// <summary>在指定位置生成由禁地圆满化形而来的灰色禁忌之球（归入「无」阵营，无寿命/修为，境界显示「禁忌」）。</summary>
-	public static Ball SpawnTaboo(Vector2 pos, 设定.属性值 inherit) {
+	public static Ball SpawnTaboo(Vector2 pos, 设定.属性值 inherit, string name = null) {
 		// 先配置禁忌态，再入树/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
 		Ball ball = GlData.Ball.Instantiate<Ball>();
-		string newName = GlData.GetGenerateRandomChineseCharacter();
+		string newName = string.IsNullOrEmpty(name) ? GlData.GetGenerateRandomChineseCharacter() : name;
 		ball.GlobalPosition = pos;
 		ball.LinearVelocity = RandomSpawnVelocity();
 		ball.名字 = newName;
@@ -781,9 +851,7 @@ public partial class Main : Node2D {
 	}
 
 	private void ApplyVisualStyle() {
-		var layer = GetNode<CanvasLayer>("CanvasLayer");
 		var hud = GetNode<Control>("HudLayer/Hud");
-		GetNode<CanvasLayer>("CanvasLayer2").Layer = 2;
 		_yearProgressFill = GetNodeOrNull<ColorRect>("%YearProgressFill");
 		if (_yearProgressFill is not null) {
 			_yearProgressFill.Size = new Vector2(YearProgressWidth * Mathf.Clamp(月 / 12f, 0f, 1f), 2f);
@@ -795,97 +863,17 @@ public partial class Main : Node2D {
 			dateCaption.Text = $"限时 {限时} 年";
 		}
 		_zoneStatusLabel = hud.GetNodeOrNull<Label>("ZoneStatus");
+		// FPS 标签位于独立 CanvasLayer（layer=4），不随大世界 HUD 隐藏，决斗场与结算期间仍可见。
 		_fpsLabel = GetNodeOrNull<Label>("%FpsLabel");
 		if (_fpsLabel is not null) {
 			UpdateFps(1.0);
 		}
-		else {
-			_fpsLabel = MakeLabel("FPS --", new Vector2(1776, 1040), new Vector2(110, 24), 15, new Color(0.72f, 0.78f, 0.88f, 0.75f), HorizontalAlignment.Right);
-			GetNode<Control>("HudLayer/Hud").AddChild(_fpsLabel);
-			UpdateFps(1.0);
-		}
 		_opportunityZone = hud.GetNodeOrNull<OpportunityZone>("OpportunityZone");
 		_opportunityZone?.BindLabels(_zoneStatusLabel);
-
-		var staticBody = GetNode<StaticBody2D>("StaticBody2D");
-		foreach (Node child in staticBody.GetChildren()) {
-			if (child is CollisionShape2D shape && shape.GetChildCount() > 0 && shape.GetChild(0) is MeshInstance2D wall) {
-				wall.Modulate = new Color(0.16f, 0.21f, 0.32f, 1f);
-			}
-		}
-		StyleBoards();
-		StyleLog();
-	}
-
-	private static Panel MakePanel(Vector2 position, Vector2 size, Color bgColor, Color borderColor, int radius) {
-		var style = new StyleBoxFlat {
-			BgColor = bgColor,
-			BorderColor = borderColor,
-			CornerRadiusTopLeft = radius,
-			CornerRadiusTopRight = radius,
-			CornerRadiusBottomRight = radius,
-			CornerRadiusBottomLeft = radius,
-			AntiAliasing = true
-		};
-		if (borderColor.A > 0f) {
-			style.BorderWidthLeft = 1;
-			style.BorderWidthTop = 1;
-			style.BorderWidthRight = 1;
-			style.BorderWidthBottom = 1;
-		}
-		var panel = new Panel {
-			Position = position,
-			Size = size,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		panel.AddThemeStyleboxOverride("panel", style);
-		return panel;
-	}
-
-	private static ColorRect MakeRect(Vector2 position, Vector2 size, Color color) {
-		return new ColorRect {
-			Position = position,
-			Size = size,
-			Color = color,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-	}
-
-	private static Label MakeLabel(string text, Vector2 position, Vector2 size, int fontSize, Color color, HorizontalAlignment alignment = HorizontalAlignment.Left) {
-		var label = new Label {
-			Text = text,
-			Position = position,
-			Size = size,
-			MouseFilter = Control.MouseFilterEnum.Ignore,
-			HorizontalAlignment = alignment,
-			VerticalAlignment = VerticalAlignment.Center
-		};
-		label.AddThemeFontSizeOverride(FontSizeProp, fontSize);
-		label.AddThemeColorOverride(FontColorProp, color);
-		return label;
-	}
-
-	private void StyleBoards() {
-		var settings = GD.Load<LabelSettings>("res://assets/榜单.tres");
-		foreach (var board in new Control[] { 境界榜, 杀戮榜, 资质榜 }) {
-			var title = board.GetNode<Label>("Label");
-			title.AddThemeFontSizeOverride(FontSizeProp, 31);
-			title.AddThemeColorOverride(FontColorProp, new Color(0.95f, 0.92f, 0.84f));
-			title.AddThemeColorOverride("font_outline_color", new Color(0.02f, 0.03f, 0.05f, 0.9f));
-			title.AddThemeConstantOverride("outline_size", 3);
-			for (int i = 1; i <= 10; i++) {
-				board.GetNode<Label>($"Label{i}").LabelSettings = settings;
-			}
-		}
-	}
-
-	private void StyleLog() {
-		日志.AddThemeColorOverride("default_color", new Color(0.78f, 0.81f, 0.86f));
-		日志.AddThemeFontSizeOverride("normal_font_size", 16);
-		日志.AddThemeConstantOverride("line_separation", 4);
 	}
 
 	private void OnSingletonsOnLog(string text, bool announcement = false) {
+		if (_ending) return;
 		_logs.Enqueue(text);
 	}
 }

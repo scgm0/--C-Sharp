@@ -209,11 +209,9 @@ public partial class 禁地 : Area2D {
 			ball.应用属性(设定.属性名.生命上限, lifeGain);
 			ball.应用属性(设定.属性名.生命, lifeGain);
 		}
-		if (life > 0.0 || aptitude != 0.0 || damage != 0.0) {
-			GlData.MainLog($"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]吞噬了[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地，尽收其遗泽", false);
-		}
+		// 合并为一条带公告的日志，并展示吞噬后禁忌之球的属性（不再单独写重复日志）。
 		GlData.Announce(
-			$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被[color={ball.BodyColor.ToHtml()}][font_size=21]【{ball.名字}·禁忌】[/font_size][/color]吞噬",
+			$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被[color={ball.BodyColor.ToHtml()}][font_size=21]【{ball.名字}·禁忌】[/font_size][/color]吞噬，尽收其遗泽！\n[font_size=18]{ball.FormatTabooAttributes()}[/font_size]",
 			AnnouncementKind.RuinDestroyed, ruinSnapshot, tabooSnapshot);
 	}
 
@@ -305,8 +303,6 @@ public partial class 禁地 : Area2D {
 				false);
 		} else if (_growth == MaxGrowth) {
 			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
-			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
-			GlData.MainLog($"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地吞噬圆满了", false);
 			RuinAvatarDescend();
 		}
 	}
@@ -317,13 +313,14 @@ public partial class 禁地 : Area2D {
 		_depleting = true;
 		Vector2 pos = GlobalPosition;
 		var inherit = 属性;
-		Ball avatar = Main.SpawnTaboo(pos, inherit);
+		string ruinName = 名字;
+		// 禁忌之球沿用禁地（原武者小球）的名字，不再另起随机名。
+		Ball avatar = Main.SpawnTaboo(pos, inherit, ruinName);
 		if (avatar is null) {
 			_depleting = false;
 			return;
 		}
 		Node parent = GetParent();
-		string ruinName = 名字;
 		DisableAndFree();
 		// 物理 BodyEntered 回调内不能直接 AddChild 带碰撞体的 RigidBody2D（flushing_queries 报错），必须延迟入树。
 		Callable.From(() => {
@@ -340,12 +337,10 @@ public partial class 禁地 : Area2D {
 			}
 			string avatarColor = avatar.BodyColor.ToHtml();
 			var snapshot = avatar.CreateAnnouncementSubject(AnnouncementRole.Ruin);
+			// 合并「吞噬圆满」「化形降世」为一条公告日志，并展示新降世禁忌之球的属性。
 			GlData.Announce(
-				$"[color={avatarColor}][font_size=21]【{avatar.名字}】[/font_size][/color]化为灰色禁忌之球——禁忌降世，与万色为敌！",
+				$"[color={RuinAccent.ToHtml()}][font_size=21]【{ruinName}】[/font_size][/color]之禁地吞噬圆满，化形[color={avatarColor}][font_size=21]【{avatar.名字}·禁忌】[/font_size][/color]降世——禁忌降世，与万色为敌！\n[font_size=18]{avatar.FormatTabooAttributes()}[/font_size]",
 				AnnouncementKind.RuinAvatar, snapshot);
-			GlData.MainLog(
-				$"[color={RuinAccent.ToHtml()}][font_size=21]【{ruinName}】[/font_size][/color]之禁地吞噬圆满，化形[color={avatarColor}][font_size=21]【{avatar.名字}·禁忌】[/font_size][/color]降世",
-				false);
 		}).CallDeferred();
 	}
 

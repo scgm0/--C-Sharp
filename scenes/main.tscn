@@ -96,6 +96,7 @@ position = Vector2(960, 540)
 process_callback = 0
 
 [node name="StaticBody2D" type="StaticBody2D" parent="." unique_id=839455521]
+process_mode = 1
 collision_layer = 3
 collision_mask = 3
 physics_material_override = SubResource("PhysicsMaterial_cemfa")
@@ -105,7 +106,7 @@ position = Vector2(10, 540)
 shape = SubResource("RectangleShape2D_w7y2f")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D" unique_id=2117804782]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
 [node name="CollisionShape2D2" type="CollisionShape2D" parent="StaticBody2D" unique_id=715858862]
@@ -113,7 +114,7 @@ position = Vector2(1910, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D2" unique_id=652655968]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
 [node name="CollisionShape2D3" type="CollisionShape2D" parent="StaticBody2D" unique_id=1945479581]
@@ -121,7 +122,7 @@ position = Vector2(960, 10)
 shape = SubResource("RectangleShape2D_xrusb")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D3" unique_id=1451791170]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_vuq1k")
 
 [node name="CollisionShape2D4" type="CollisionShape2D" parent="StaticBody2D" unique_id=946732386]
@@ -129,7 +130,7 @@ position = Vector2(960, 1070)
 shape = SubResource("RectangleShape2D_kck1e")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D4" unique_id=1784978806]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_fps1m")
 
 [node name="CollisionShape2D5" type="CollisionShape2D" parent="StaticBody2D" unique_id=453756628]
@@ -137,7 +138,7 @@ position = Vector2(430, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D5" unique_id=1200986374]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
 [node name="CollisionShape2D6" type="CollisionShape2D" parent="StaticBody2D" unique_id=320621894]
@@ -145,7 +146,7 @@ position = Vector2(1490, 540)
 shape = SubResource("RectangleShape2D_ixr8f")
 
 [node name="MeshInstance2D" type="MeshInstance2D" parent="StaticBody2D/CollisionShape2D6" unique_id=1931374112]
-modulate = Color(0.286275, 0.286275, 0.286275, 1)
+modulate = Color(0.16, 0.21, 0.32, 1)
 mesh = SubResource("QuadMesh_4lfpl")
 
 [node name="地图" type="CanvasGroup" parent="StaticBody2D" unique_id=1824877242]
@@ -153,23 +154,27 @@ unique_name_in_owner = true
 
 [node name="红出生点" parent="StaticBody2D/地图" unique_id=530029765 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
+modulate = Color(1, 0.352941, 0.372549, 1)
 position = Vector2(500, 80)
 linear_velocity = Vector2(100, 0)
 metadata/_edit_group_ = true
 
 [node name="黄出生点" parent="StaticBody2D/地图" unique_id=350006993 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
+modulate = Color(1, 0.819608, 0.4, 1)
 position = Vector2(1420, 80)
 metadata/_edit_group_ = true
 
 [node name="蓝出生点" parent="StaticBody2D/地图" unique_id=1405931630 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
+modulate = Color(0.298039, 0.788235, 0.941176, 1)
 position = Vector2(1420, 1000)
 linear_velocity = Vector2(-100, 0)
 metadata/_edit_group_ = true
 
 [node name="绿出生点" parent="StaticBody2D/地图" unique_id=326614893 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
+modulate = Color(0.345098, 0.878431, 0.482353, 1)
 position = Vector2(500, 1000)
 linear_velocity = Vector2(0, -100)
 metadata/_edit_group_ = true
@@ -179,6 +184,9 @@ unique_name_in_owner = true
 position = Vector2(960, 540)
 collision_layer = 1
 collision_mask = 3
+collision_priority = 1.0
+contact_monitor = true
+max_contacts_reported = 8
 linear_velocity = Vector2(0, 0)
 
 [node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=1947657096]
@@ -251,18 +259,18 @@ vertical_alignment = 1
 [node name="HudTopLine" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221341]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 170.0
+offset_top = 130
 offset_right = 364.0
-offset_bottom = 171.0
+offset_bottom = 131
 mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.22)
 
 [node name="DateCaption" type="Label" parent="HudLayer/Hud" unique_id=2011221342]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 177.0
+offset_top = 137
 offset_right = 364.0
-offset_bottom = 197.0
+offset_bottom = 157
 theme_override_colors/font_color = Color(0.68, 0.74, 0.84, 0.85)
 theme_override_font_sizes/font_size = 13
 text = "限时 2000 年"
@@ -271,9 +279,9 @@ vertical_alignment = 1
 [node name="Title" type="Label" parent="HudLayer/Hud" unique_id=2011221343]
 layout_mode = 0
 offset_left = 44.0
-offset_top = 48.0
+offset_top = 8
 offset_right = 304.0
-offset_bottom = 136.0
+offset_bottom = 96
 theme_override_colors/font_color = Color(0.96, 0.92, 0.84, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.65)
 theme_override_constants/outline_size = 5
@@ -284,9 +292,9 @@ vertical_alignment = 1
 [node name="Subtitle" type="Label" parent="HudLayer/Hud" unique_id=2011221344]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 132.0
+offset_top = 92
 offset_right = 286.0
-offset_bottom = 160.0
+offset_bottom = 120
 theme_override_colors/font_color = Color(0.8, 0.73, 0.58, 0.8)
 theme_override_font_sizes/font_size = 18
 text = "— 以球载道 —"
@@ -295,9 +303,9 @@ vertical_alignment = 1
 [node name="Seal" type="Panel" parent="HudLayer/Hud" unique_id=2011221345]
 layout_mode = 0
 offset_left = 318.0
-offset_top = 50.0
+offset_top = 10
 offset_right = 380.0
-offset_bottom = 112.0
+offset_bottom = 72
 mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_seal")
 
@@ -317,9 +325,9 @@ vertical_alignment = 1
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 44.0
-offset_top = 196.0
+offset_top = 156
 offset_right = 380.0
-offset_bottom = 250.0
+offset_bottom = 210
 theme_override_colors/font_color = Color(0.96, 0.93, 0.86, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.8)
 theme_override_constants/outline_size = 2
@@ -330,9 +338,9 @@ vertical_alignment = 1
 [node name="YearProgressTrack" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221347]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 262.0
+offset_top = 222
 offset_right = 364.0
-offset_bottom = 264.0
+offset_bottom = 224
 mouse_filter = 2
 color = Color(1, 1, 1, 0.1)
 
@@ -340,18 +348,18 @@ color = Color(1, 1, 1, 0.1)
 unique_name_in_owner = true
 layout_mode = 0
 offset_left = 46.0
-offset_top = 262.0
+offset_top = 222
 offset_right = 364.0
-offset_bottom = 264.0
+offset_bottom = 224
 mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.9)
 
 [node name="LowerDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221349]
 layout_mode = 0
 offset_left = 46.0
-offset_top = 290.0
+offset_top = 250
 offset_right = 364.0
-offset_bottom = 291.0
+offset_bottom = 251
 mouse_filter = 2
 color = Color(1, 1, 1, 0.08)
 
@@ -432,9 +440,9 @@ unique_name_in_owner = true
 modulate = Color(1, 1, 1, 0)
 layout_mode = 0
 offset_left = 46.0
-offset_top = 274.0
+offset_top = 234
 offset_right = 376.0
-offset_bottom = 274.0
+offset_bottom = 234
 grow_horizontal = 2
 mouse_filter = 2
 theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
@@ -485,13 +493,16 @@ offset_right = 366.0
 offset_bottom = 312.0
 mouse_filter = 2
 
-[node name="FpsLabel" type="Label" parent="HudLayer/Hud" unique_id=2011221361]
+[node name="FpsLayer" type="CanvasLayer" parent="."]
+layer = 6
+
+[node name="FpsLabel" type="Label" parent="FpsLayer"]
 unique_name_in_owner = true
-layout_mode = 0
 offset_left = 1776.0
 offset_top = 1040.0
 offset_right = 1886.0
 offset_bottom = 1064.0
+mouse_filter = 2
 theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.75)
 theme_override_font_sizes/font_size = 15
 text = "FPS --"
@@ -567,7 +578,10 @@ script = ExtResource("3_rqxc0")
 
 [node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=1085004534]
 layout_mode = 2
-theme_override_font_sizes/font_size = 35
+theme_override_colors/font_color = Color(0.95, 0.92, 0.84, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.9)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 31
 text = "境界榜"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -660,7 +674,10 @@ script = ExtResource("4_yl8ev")
 
 [node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=2002152864]
 layout_mode = 2
-theme_override_font_sizes/font_size = 35
+theme_override_colors/font_color = Color(0.95, 0.92, 0.84, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.9)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 31
 text = "杀戮榜"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -753,7 +770,10 @@ script = ExtResource("5_lndp6")
 
 [node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=220346417]
 layout_mode = 2
-theme_override_font_sizes/font_size = 35
+theme_override_colors/font_color = Color(0.95, 0.92, 0.84, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.9)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 31
 text = "资质榜"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -839,6 +859,7 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="CanvasLayer2" type="CanvasLayer" parent="." unique_id=112126332]
+layer = 2
 
 [node name="ColorRect" type="ColorRect" parent="CanvasLayer2" unique_id=459253573]
 anchors_preset = 15
@@ -857,24 +878,68 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
-theme_override_constants/outline_size = 10
-theme_override_font_sizes/font_size = 50
+theme_override_constants/line_spacing = 10
+theme_override_constants/outline_size = 7
+theme_override_font_sizes/font_size = 30
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label" type="Label" parent="CanvasLayer2" unique_id=1415748912]
+[node name="TransitionLayer" type="CanvasLayer" parent="."]
+layer = 5
+
+[node name="TransitionDim" type="ColorRect" parent="TransitionLayer"]
+unique_name_in_owner = true
+visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_colors/font_outline_color = Color(0.580392, 0.580392, 0.580392, 0.580392)
-theme_override_constants/outline_size = 10
-theme_override_font_sizes/font_size = 50
+mouse_filter = 2
+color = Color(0.015, 0.02, 0.035, 1)
+
+[node name="TransitionTitle" type="Label" parent="TransitionLayer"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = 330.0
+offset_bottom = -470.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.62, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 12
+theme_override_font_sizes/font_size = 72
+text = "决 斗 场"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="TransitionSubtitle" type="Label" parent="TransitionLayer"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = 480.0
+offset_bottom = -320.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.86, 0.9, 0.96, 0.9)
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 26
+text = "年满收官 · 诸强入席 · 一决高下"
 horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="Timer" type="Timer" parent="." unique_id=560804348]
+process_mode = 1
 wait_time = 0.05
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1102872882]

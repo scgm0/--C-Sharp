@@ -1,0 +1,150 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://scripts/决斗场.cs" id="1_duel1"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_duel"]
+friction = 0.0
+bounce = 1.0
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_wall0"]
+size = Vector2(30, 840)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_wall1"]
+size = Vector2(30, 840)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_wall2"]
+size = Vector2(1884, 30)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_wall3"]
+size = Vector2(1884, 30)
+
+[node name="DuelField" type="Node2D"]
+process_mode = 1
+InitialBounds = Rect2(48, 100, 1824, 780)
+script = ExtResource("1_duel1")
+
+[node name="Wall0" type="AnimatableBody2D" parent="."]
+position = Vector2(33, 540)
+collision_layer = 1
+collision_mask = 0
+physics_material_override = SubResource("PhysicsMaterial_duel")
+sync_to_physics = true
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Wall0"]
+shape = SubResource("RectangleShape2D_wall0")
+
+[node name="Wall1" type="AnimatableBody2D" parent="."]
+position = Vector2(1887, 540)
+collision_layer = 1
+collision_mask = 0
+physics_material_override = SubResource("PhysicsMaterial_duel")
+sync_to_physics = true
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Wall1"]
+shape = SubResource("RectangleShape2D_wall1")
+
+[node name="Wall2" type="AnimatableBody2D" parent="."]
+position = Vector2(960, 85)
+collision_layer = 1
+collision_mask = 0
+physics_material_override = SubResource("PhysicsMaterial_duel")
+sync_to_physics = true
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Wall2"]
+shape = SubResource("RectangleShape2D_wall2")
+
+[node name="Wall3" type="AnimatableBody2D" parent="."]
+position = Vector2(960, 895)
+collision_layer = 1
+collision_mask = 0
+physics_material_override = SubResource("PhysicsMaterial_duel")
+sync_to_physics = true
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Wall3"]
+shape = SubResource("RectangleShape2D_wall3")
+
+[node name="DuelUI" type="CanvasLayer" parent="."]
+layer = 3
+
+[node name="Title" type="Label" parent="DuelUI"]
+offset_left = 0.0
+offset_top = 8.0
+offset_right = 1920.0
+offset_bottom = 66.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.62, 0.96)
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 8
+theme_override_font_sizes/font_size = 38
+text = "决  斗  场"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Status" type="Label" parent="DuelUI"]
+offset_top = 62.0
+offset_right = 1920.0
+offset_bottom = 92.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.86, 0.9, 0.96, 0.95)
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 21
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="FeedBg" type="ColorRect" parent="DuelUI"]
+offset_left = 1040.0
+offset_top = 892.0
+offset_right = 1880.0
+offset_bottom = 1048.0
+mouse_filter = 2
+color = Color(0.02, 0.03, 0.05, 0.62)
+
+[node name="Feed" type="RichTextLabel" parent="DuelUI"]
+offset_left = 1052.0
+offset_top = 896.0
+offset_right = 1868.0
+offset_bottom = 1044.0
+mouse_filter = 2
+theme_override_colors/default_color = Color(0.82, 0.86, 0.92, 1)
+theme_override_font_sizes/normal_font_size = 16
+bbcode_enabled = true
+scroll_active = false
+
+[node name="Result" type="Control" parent="DuelUI"]
+visible = false
+offset_right = 1920.0
+offset_bottom = 1080.0
+mouse_filter = 2
+
+[node name="Dim" type="ColorRect" parent="DuelUI/Result"]
+offset_right = 1920.0
+offset_bottom = 1080.0
+mouse_filter = 2
+color = Color(0.01, 0.015, 0.03, 0.68)
+
+[node name="ResultTitle" type="Label" parent="DuelUI/Result"]
+offset_left = 200.0
+offset_top = 190.0
+offset_right = 1720.0
+offset_bottom = 300.0
+mouse_filter = 2
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 12
+theme_override_font_sizes/font_size = 64
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ResultBody" type="Label" parent="DuelUI/Result"]
+offset_left = 160.0
+offset_top = 320.0
+offset_right = 1760.0
+offset_bottom = 1000.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.9, 0.93, 0.97, 0.96)
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/line_spacing = 6
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/font_size = 24
+horizontal_alignment = 1
+autowrap_mode = 3

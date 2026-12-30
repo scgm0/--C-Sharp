@@ -118,6 +118,11 @@ public partial class GlData : Node {
 	/// <summary>当前对局年份（0=尚未过年；供同阵营切磋/指导的年度节流使用）。</summary>
 	public static int 当前年 { get; set; }
 
+	/// <summary>决斗场进行中：禁用同阵营切磋/指导，并在决斗场内禁止生成传承。</summary>
+	public static bool DuelActive { get; internal set; }
+	/// <summary>决斗场当前场地边界（世界坐标），供牌匾等按场地收拢。</summary>
+	public static Rect2 DuelBounds { get; internal set; }
+
 	/// <summary>禁地覆灭时传给机缘发球区的遗泽快照：决定发球区小球（普通机缘球）的初始属性。</summary>
 	public readonly struct RuinLegacySnapshot {
 		public string Name { get; init; }
@@ -153,7 +158,7 @@ public partial class GlData : Node {
 	}
 
 	public override void _Ready() {
-		ProcessMode = ProcessModeEnum.Always;
+		// ProcessMode=Always（3）已写入 scenes/GlData.tscn 根节点。
 		_ball = GD.Load<PackedScene>("res://scenes/ball.tscn");
 		_particles = GD.Load<PackedScene>("res://scenes/particles.tscn");
 		_tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
@@ -195,6 +200,8 @@ public partial class GlData : Node {
 		活跃武者.Clear();
 		AnnouncementRegistry.Clear();
 		Main.SpecialTimePauseActive = false;
+		DuelActive = false;
+		DuelBounds = default;
 		当前年 = 0;
 		RuinCollapsed = null;
 		TabooDied = null;

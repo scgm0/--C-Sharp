@@ -17,8 +17,10 @@ public partial class BallBadge : Node2D {
 	private const float IconGap = 5f;
 	private const float PlatePadX = 5f;
 	private const float BelowBottom = LabelBottom + PlateGapFromLabel + PlateHeight;
-	/// <summary>球心超过该全局 Y 时牌匾改挂到境界标签上方，避免被屏幕底部裁掉。</summary>
-	private const float FlipAboveThresholdY = 982f;
+	/// <summary>球心超过该全局 Y 时牌匾改挂到境界标签上方，避免被屏幕底部裁掉；决斗场按当前场地底边动态计算。</summary>
+	private static float FlipAboveThresholdY => GlData.DuelActive && GlData.DuelBounds.Size.Y > 0f
+		? GlData.DuelBounds.Position.Y + GlData.DuelBounds.Size.Y - 12f
+		: 982f;
 	private const float ArenaLeft = 424f;
 	private const float ArenaRight = 1496f;
 	private const float RealmLabelFallbackTop = -68f;
@@ -131,8 +133,10 @@ public partial class BallBadge : Node2D {
 	/// <summary>计算牌匾为了让开左右侧栏所需施加的水平偏移量。</summary>
 	private float ComputeCenterOffset(float halfWidth) {
 		float globalX = GlobalPosition.X;
-		float minGlobal = ArenaLeft + halfWidth + 4f;
-		float maxGlobal = ArenaRight - halfWidth - 4f;
+		float arenaLeft = GlData.DuelActive && GlData.DuelBounds.Size.X > 0f ? GlData.DuelBounds.Position.X + 6f : ArenaLeft;
+		float arenaRight = GlData.DuelActive && GlData.DuelBounds.Size.X > 0f ? GlData.DuelBounds.Position.X + GlData.DuelBounds.Size.X - 6f : ArenaRight;
+		float minGlobal = arenaLeft + halfWidth + 4f;
+		float maxGlobal = arenaRight - halfWidth - 4f;
 		if (minGlobal > maxGlobal) return 0f;
 		if (globalX < minGlobal) return minGlobal - globalX;
 		if (globalX > maxGlobal) return maxGlobal - globalX;

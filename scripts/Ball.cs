@@ -270,6 +270,11 @@ public partial class Ball : RigidBody2D {
 		}
 	}
 
+	/// <summary>禁忌之球公告/日志中展示的属性摘要（禁忌无寿命与修为）。</summary>
+	public string FormatTabooAttributes() {
+		return $"生命【{生命}/{生命上限}】资质【{资质:F1}】伤害【{伤害:F1}】";
+	}
+
 	public override void _Ready() {
 		Body = GetNode<MeshInstance2D>("Body");
 		BodyColor = 设定.阵营.TryGetValue(身份 ?? "", out var bodyColor) ? bodyColor : 设定.阵营[设定.禁忌阵营];
@@ -448,8 +453,9 @@ public partial class Ball : RigidBody2D {
 	private void OnBodyEntered(Node body) {
 		if (!IsCombatReady || body is not Ball 敌人 || !敌人.IsCombatReady) return;
 		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营互不伤害，但会切磋/指导。
+		// 决斗场中禁用切磋与指导：同阵营碰撞只保留物理弹开，不产生任何修为/生命变化。
 		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) {
-			FriendlyEncounter(敌人);
+			if (!GlData.DuelActive) FriendlyEncounter(敌人);
 			return;
 		}
 		var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
@@ -480,6 +486,7 @@ public partial class Ball : RigidBody2D {
 	/// 收益全为确定性公式，不掷随机数；不扣血、不造成伤害。切磋双方与指导者只增长修为，不增长生命或资质；仅受教者额外恢复少量生命。
 	/// </summary>
 	private void FriendlyEncounter(Ball 敌人) {
+		if (GlData.DuelActive) return;
 		int myRealm = (int)境界;
 		int enemyRealm = (int)敌人.境界;
 		if (myRealm == enemyRealm) {
@@ -804,21 +811,23 @@ public partial class Ball : RigidBody2D {
 		par.GlobalPosition = GlobalPosition;
 		par.Emitting = true;
 		if (禁忌) {
-			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：禁忌陨落");
-			// 禁忌之球死亡发布专属特殊公告（与普通死亡公告区分，Main 中按 RuinAvatar 同级聚焦）。
+			// 禁忌之球死亡发布专属特殊公告（公告与日志共用同一条，避免重复刷屏），并附带其属性。
 			GlData.Announce(
-				$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！",
+				$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！\n[font_size=18]{FormatTabooAttributes()}[/font_size]",
 				AnnouncementKind.TabooDeath,
 				CreateAnnouncementSubject(AnnouncementRole.Victim));
 			// 禁忌陨落：机缘发球区投下一颗彩色百分比机缘球（在 OnDeath 物理回调内，由 GlData/Main 负责延迟入树）。
-			GlData.NotifyTabooDied(new GlData.TabooLegacySnapshot {
-				Aptitude = 资质,
-				Damage = 伤害,
-				LifeCap = 生命上限,
-				Life = 生命,
-				Realm = (int)境界,
-				Color = BodyColor
-			});
+			// 决斗场中不再发机缘球。
+			if (!GlData.DuelActive) {
+				GlData.NotifyTabooDied(new GlData.TabooLegacySnapshot {
+					Aptitude = 资质,
+					Damage = 伤害,
+					LifeCap = 生命上限,
+					Life = 生命,
+					Realm = (int)境界,
+					Color = BodyColor
+				});
+			}
 		} else {
 			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
 		}
@@ -861,7 +870,7 @@ public partial class Ball : RigidBody2D {
 	}
 
 	private void CreateInheritance(bool multiplyDamage) {
-		if (禁忌) return;
+		if (禁忌 || GlData.DuelActive) return;
 		var parent = GetParent();
 		if (parent is null) return;
 		Vector2 pos = GlobalPosition;

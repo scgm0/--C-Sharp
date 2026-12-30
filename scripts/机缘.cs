@@ -45,10 +45,7 @@ public partial class 机缘 : Area2D {
 	}
 
 	public override void _Ready() {
-		CollisionLayer = 0;
-		CollisionMask = 1;
-		Monitoring = true;
-		Monitorable = false;
+		// 碰撞层/掩码与监测开关已写入 scenes/机缘.tscn 根节点。
 		_halo = GetNode<MeshInstance2D>("Halo");
 		_ring = GetNode<MeshInstance2D>("Ring");
 		_core = GetNodeOrNull<MeshInstance2D>("Core");
@@ -91,6 +88,8 @@ public partial class 机缘 : Area2D {
 	private void OnBodyEntered(Node body) {
 		if (_picked || body is not Ball ball) return;
 		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree()) return;
+		// 禁忌之球无法拾取机缘（普通与百分比机缘均不可），机缘保留在原地等待普通武者。
+		if (ball.禁忌 || GlData.DuelActive) return;
 		_picked = true;
 		ApplyTo(ball);
 		Color fxColor = 百分比 ? OpportunityZone.RainbowColor(_time) : Colors.White;
