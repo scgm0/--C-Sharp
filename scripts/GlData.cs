@@ -13,7 +13,7 @@ public static class 设定 {
 		修为上限,
 		修为,
 		资质,
-		伤害
+		攻击
 	}
 
 	public struct 属性值 {
@@ -24,7 +24,7 @@ public static class 设定 {
 		public double? 修为上限;
 		public double? 修为;
 		public double? 资质;
-		public double? 伤害;
+		public double? 攻击;
 	}
 
 	public enum 境界 {
@@ -58,17 +58,17 @@ public static class 设定 {
 	};
 
 	public static readonly Dictionary<境界, 属性值> 属性 = new(12) {
-		{ 境界.武徒, new() { 寿命 = 1.0, 生命上限 = 1.0, 修为上限 = 2.0, 伤害 = 1.0 } },
-		{ 境界.炼精化气, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
-		{ 境界.炼气化神, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 伤害 = 1.1 } },
-		{ 境界.炼神还虚, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 3.5, 伤害 = 1.1 } },
-		{ 境界.铜皮铁骨, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
-		{ 境界.毫发不爽, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 伤害 = 1.3 } },
-		{ 境界.心领神会, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 5.0, 伤害 = 1.3 } },
-		{ 境界.滴血重生, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
-		{ 境界.合道同归, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 伤害 = 1.6 } },
-		{ 境界.独步乾坤, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 7.0, 伤害 = 1.6 } },
-		{ 境界.武圣, new() { 寿命 = 5, 生命上限 = 5.0, 生命 = 5.0, 修为上限 = 10.0, 伤害 = 2.5 } }
+		{ 境界.武徒, new() { 寿命 = 1.0, 生命上限 = 1.0, 修为上限 = 2.0, 攻击 = 1.0 } },
+		{ 境界.炼精化气, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 攻击 = 1.1 } },
+		{ 境界.炼气化神, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 2.0, 攻击 = 1.1 } },
+		{ 境界.炼神还虚, new() { 寿命 = 1.2, 生命上限 = 1.5, 生命 = 1.5, 修为上限 = 3.5, 攻击 = 1.1 } },
+		{ 境界.铜皮铁骨, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 攻击 = 1.3 } },
+		{ 境界.毫发不爽, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 3.5, 攻击 = 1.3 } },
+		{ 境界.心领神会, new() { 寿命 = 1.5, 生命上限 = 2.0, 生命 = 2.0, 修为上限 = 5.0, 攻击 = 1.3 } },
+		{ 境界.滴血重生, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 攻击 = 1.6 } },
+		{ 境界.合道同归, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 5.0, 攻击 = 1.6 } },
+		{ 境界.独步乾坤, new() { 寿命 = 1.9, 生命上限 = 2.5, 生命 = 2.5, 修为上限 = 7.0, 攻击 = 1.6 } },
+		{ 境界.武圣, new() { 寿命 = 5, 生命上限 = 5.0, 生命 = 5.0, 修为上限 = 10.0, 攻击 = 2.5 } }
 	};
 }
 
@@ -130,7 +130,7 @@ public partial class GlData : Node {
 		public double Aptitude { get; init; }
 		public double Cultivation { get; init; }
 		public double Life { get; init; }
-		public double Damage { get; init; }
+		public double Attack { get; init; }
 		public Color Color { get; init; }
 	}
 
@@ -140,7 +140,7 @@ public partial class GlData : Node {
 	/// <summary>禁忌之球陨落时传给机缘发球区的属性快照：决定特殊（百分比）机缘球的初始全属性。</summary>
 	public readonly struct TabooLegacySnapshot {
 		public double Aptitude { get; init; }
-		public double Damage { get; init; }
+		public double Attack { get; init; }
 		public double LifeCap { get; init; }
 		public double Life { get; init; }
 		public int Realm { get; init; }

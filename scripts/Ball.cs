@@ -96,7 +96,7 @@ public partial class Ball : RigidBody2D {
 	/// <summary>禁地圆满化形出的灰色禁忌之球：无寿命、无修为、境界显示「禁忌」、与所有阵营（包括其他无）为敌。</summary>
 	public bool 禁忌 { get; private set; }
 	[Export] public double 资质 = 0.1;
-	public double 伤害 = 1.0;
+	public double 攻击 = 1.0;
 
 	public int 击杀数 {
 		get => field;
@@ -104,8 +104,8 @@ public partial class Ball : RigidBody2D {
 			field = value;
 			if (field <= 0) return;
 			if (禁忌) {
-				// 禁忌之球没有寿命与修为，不会承受寿元/修为惩罚；伤害成长改为温和的确定性增量。
-				if (field % 10 == 0) 应用属性(设定.属性名.伤害, 0.2);
+				// 禁忌之球没有寿命与修为，不会承受寿元/修为惩罚；攻击成长改为温和的确定性增量。
+				if (field % 10 == 0) 应用属性(设定.属性名.攻击, 0.2);
 				return;
 			}
 			if (field % 5 == 0) {
@@ -116,7 +116,7 @@ public partial class Ball : RigidBody2D {
 			应用属性(设定.属性名.寿命, -Mathf.CeilToInt(寿命 * 0.1));
 			if (已死) return;
 			应用属性(设定.属性名.修为, -修为 * 0.1);
-			应用属性(设定.属性名.伤害, 0.1 * field * (1.0 + (int)境界 * 0.1));
+			应用属性(设定.属性名.攻击, 0.1 * field * (1.0 + (int)境界 * 0.1));
 		}
 	}
 
@@ -272,7 +272,7 @@ public partial class Ball : RigidBody2D {
 
 	/// <summary>禁忌之球公告/日志中展示的属性摘要（禁忌无寿命与修为）。</summary>
 	public string FormatTabooAttributes() {
-		return $"生命【{生命}/{生命上限}】资质【{资质:F1}】伤害【{伤害:F1}】";
+		return $"生命【{生命}/{生命上限}】资质【{资质:F1}】攻击【{攻击:F1}】";
 	}
 
 	public override void _Ready() {
@@ -382,14 +382,14 @@ public partial class Ball : RigidBody2D {
 		if (_hasTabooInherit) {
 			var inherit = _tabooInherit;
 			double apt = inherit.资质 is double a && double.IsFinite(a) ? a : 0.1;
-			double dmg = inherit.伤害 is double d && double.IsFinite(d) ? d : 1.0;
+			double dmg = inherit.攻击 is double d && double.IsFinite(d) ? d : 1.0;
 			double life = inherit.生命 is double l && double.IsFinite(l) ? l : 0.0;
 			// 内部境界用于沿用武圣级战力系数；显示层随后覆盖为「禁忌」。
 			// 属性继承禁地遗泽并乘 1.2 倍回调（不再添加硬上限；极端大数值仍可由长局中的累加成长自然产生，不引入随机暴击）。
 			境界 = 设定.境界.武圣;
 			RealmName = 设定.禁忌境界名;
 			资质 = Mathf.Max(apt * 1.2, 0.1);
-			伤害 = Mathf.Max(dmg * 1.2, 1.0);
+			攻击 = Mathf.Max(dmg * 1.2, 1.0);
 			int hp = Mathf.Max(100, Mathf.CeilToInt(life * 1.2 + 80.0));
 			生命上限 = hp;
 			生命 = hp;
@@ -452,7 +452,7 @@ public partial class Ball : RigidBody2D {
 
 	private void OnBodyEntered(Node body) {
 		if (!IsCombatReady || body is not Ball 敌人 || !敌人.IsCombatReady) return;
-		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营互不伤害，但会切磋/指导。
+		// 「无」阵营（禁忌之球）与所有阵营为敌，包括其他「无」；四色同阵营互不攻击，但会切磋/指导。
 		// 决斗场中禁用切磋与指导：同阵营碰撞只保留物理弹开，不产生任何修为/生命变化。
 		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) {
 			if (!GlData.DuelActive) FriendlyEncounter(敌人);
@@ -462,21 +462,21 @@ public partial class Ball : RigidBody2D {
 		var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
 		if (速度 > 敌速) {
 			HitFeedback(敌人);
-			攻击(敌人);
-			敌人.攻击(this);
+			发动攻击(敌人);
+			敌人.发动攻击(this);
 			return;
 		}
 
 		if (速度.Equals(敌速) && (int)境界 > (int)敌人.境界) {
 			HitFeedback(敌人);
-			攻击(敌人);
-			敌人.攻击(this);
+			发动攻击(敌人);
+			敌人.发动攻击(this);
 			return;
 		}
 
 		if (速度.Equals(敌速) && (int)境界 == (int)敌人.境界) {
 			HitFeedback(敌人);
-			攻击(敌人);
+			发动攻击(敌人);
 		}
 	}
 
@@ -650,11 +650,11 @@ public partial class Ball : RigidBody2D {
 		年龄 += 1;
 	}
 
-	private void 攻击(Ball 敌人) {
+	private void 发动攻击(Ball 敌人) {
 		if (!IsCombatReady || 敌人 is null || !GodotObject.IsInstanceValid(敌人) || !敌人.IsCombatReady) return;
 		int realm = (int)境界;
 		int enemyRealm = (int)敌人.境界;
-		var 攻击力 = Mathf.CeilToInt(15 * (realm * 1.25 + 1.0) * 伤害);
+		var 攻击力 = Mathf.CeilToInt(15 * (realm * 1.25 + 1.0) * 攻击);
 		var enemyRealmFactor = Mathf.Max(enemyRealm, 1);
 		var 收获 = Mathf.Min(Mathf.Min(
 				Mathf.Snapped(敌人.修为上限 * 0.05 * Mathf.Max(1.0 - realm * 0.05, 0.05) * (1.0 + 资质 / (1.0 + realm * 0.1)), 0.1),
@@ -694,7 +694,7 @@ public partial class Ball : RigidBody2D {
 		击杀数 = kills;
 		if (!IsCombatReady) return;
 		应用属性(设定.属性名.资质, Mathf.Snapped(aptitudeGain, 0.1));
-		应用属性(设定.属性名.伤害, 0.1);
+		应用属性(设定.属性名.攻击, 0.1);
 		if (!禁忌) {
 			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
 		} else {
@@ -821,7 +821,7 @@ public partial class Ball : RigidBody2D {
 			if (!GlData.DuelActive) {
 				GlData.NotifyTabooDied(new GlData.TabooLegacySnapshot {
 					Aptitude = 资质,
-					Damage = 伤害,
+					Attack = 攻击,
 					LifeCap = 生命上限,
 					Life = 生命,
 					Realm = (int)境界,
@@ -869,7 +869,7 @@ public partial class Ball : RigidBody2D {
 		}
 	}
 
-	private void CreateInheritance(bool multiplyDamage) {
+	private void CreateInheritance(bool multiplyAttack) {
 		if (禁忌 || GlData.DuelActive) return;
 		var parent = GetParent();
 		if (parent is null) return;
@@ -883,7 +883,7 @@ public partial class Ball : RigidBody2D {
 			资质 = 资质 * factor,
 			修为 = 总修为 * 0.25 * factor,
 			生命 = (生命 * 0.5 + 生命上限 * 0.1) * factor,
-			伤害 = multiplyDamage ? 伤害 * factor : 伤害
+			攻击 = multiplyAttack ? 攻击 * factor : 攻击
 		};
 		// 寿命越短（或寿命为负）时至少保留一个很短的倒计时，避免 Tween 时长为负/零导致状态错乱。
 		cc.Duration = Mathf.Max(寿命 * (1.0 + realm * 0.2) * 0.5, 0.5);
@@ -917,7 +917,7 @@ public partial class Ball : RigidBody2D {
 		应用属性(设定.属性名.生命, (int)(生命上限 * 0.1));
 		应用属性(设定.属性名.资质, (int)境界 * 0.05);
 		GlData.MainLog(
-			$"[color={ColorHtml}][font_size=21]{名字}[/font_size][/color] 突破了[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]：寿命【{年龄}/{寿命}】生命【{生命}/{生命上限}】修为【{修为 - old修为上限:F1}/{修为上限}】资质【{资质:F1}】伤害【{伤害:F1}】");
+			$"[color={ColorHtml}][font_size=21]{名字}[/font_size][/color] 突破了[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]：寿命【{年龄}/{寿命}】生命【{生命}/{生命上限}】修为【{修为 - old修为上限:F1}/{修为上限}】资质【{资质:F1}】攻击【{攻击:F1}】");
 		修为 -= old修为上限;
 		if (!GlData.境界组.TryAdd(境界, true)) return;
 		开道者 = true;
@@ -926,16 +926,16 @@ public partial class Ball : RigidBody2D {
 			寿命 = (int)(寿命 * 0.2),
 			生命 = (int)(生命上限 * 0.1),
 			资质 = 0.3 * (1.0 + (int)境界 * 0.1) + (int)境界 * 0.1,
-			伤害 = 0.1 + (int)境界 * 0.02
+			攻击 = 0.1 + (int)境界 * 0.02
 		};
 		GlData.Announce(
-			$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]\n寿命 +{属性.寿命} 生命 +{属性.生命} 资质 +{属性.资质:F1} 伤害 +{属性.伤害:F1}",
+			$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{RealmName}】[/font_size][/color]\n寿命 +{属性.寿命} 生命 +{属性.生命} 资质 +{属性.资质:F1} 攻击 +{属性.攻击:F1}",
 			AnnouncementKind.Breakthrough,
 			CreateAnnouncementSubject(AnnouncementRole.Subject));
 		应用属性(设定.属性名.寿命, 属性.寿命.Value);
 		应用属性(设定.属性名.生命, 属性.生命.Value);
 		应用属性(设定.属性名.资质, 属性.资质.Value);
-		应用属性(设定.属性名.伤害, 属性.伤害.Value);
+		应用属性(设定.属性名.攻击, 属性.攻击.Value);
 
 		_founderRealms.Add(RealmName);
 	}
@@ -1114,8 +1114,8 @@ public partial class Ball : RigidBody2D {
 				case 设定.属性名.资质:
 					资质 += num;
 					break;
-				case 设定.属性名.伤害:
-					伤害 += num;
+				case 设定.属性名.攻击:
+					攻击 += num;
 					break;
 				default: throw new ArgumentOutOfRangeException(nameof(name), name, null);
 			}
@@ -1132,7 +1132,7 @@ public partial class Ball : RigidBody2D {
 		if (b.修为上限 != null) a.修为上限 += Mathf.CeilToInt((double)b.修为上限);
 		if (b.修为 != null) a.修为 += (double)b.修为;
 		if (b.资质 != null) a.资质 += (double)b.资质;
-		if (b.伤害 != null) a.伤害 += (double)b.伤害;
+		if (b.攻击 != null) a.攻击 += (double)b.攻击;
 	}
 
 	private static void Mul(Ball a, 设定.属性值 b) {
@@ -1143,6 +1143,6 @@ public partial class Ball : RigidBody2D {
 		if (b.修为上限 != null) a.修为上限 = (int)(a.修为上限 * b.修为上限);
 		if (b.修为 != null) a.修为 *= (double)b.修为;
 		if (b.资质 != null) a.资质 *= (double)b.资质;
-		if (b.伤害 != null) a.伤害 = Mathf.Snapped(a.伤害 * (double)b.伤害, 0.1);
+		if (b.攻击 != null) a.攻击 = Mathf.Snapped(a.攻击 * (double)b.攻击, 0.1);
 	}
 }

@@ -77,7 +77,7 @@ public partial class Main : Node2D {
 		"每逢五载，新武者出世",
 		"禁地覆灭，机缘发球区投球定机缘",
 		"禁地圆满化形，禁忌降世与万色为敌",
-		"年满开启决斗场：每色取境界、伤害、当前生命最高三人，禁忌尽数入场",
+		"年满开启决斗场：每色取境界、攻击、当前生命最高三人，禁忌尽数入场",
 		"决斗场内禁切磋指导，场地逐步收缩，最后存活的阵营获胜"
 	];
 	private static readonly string[] FourFactions = ["红", "黄", "蓝", "绿"];
@@ -777,10 +777,10 @@ public partial class Main : Node2D {
 	}
 
 	/// <summary>供机缘发球区计算小球自带属性用的战场基准值（活跃四色球的均值与当前年份）。</summary>
-	public static void GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgDamage, out double currentYear) {
+	public static void GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgAttack, out double currentYear) {
 		avgCap = 0.0;
 		avgApt = 0.0;
-		avgDamage = 0.0;
+		avgAttack = 0.0;
 		currentYear = 0.0;
 		var main = Instance;
 		if (main is not null && GodotObject.IsInstanceValid(main)) currentYear = main.年;
@@ -791,30 +791,30 @@ public partial class Main : Node2D {
 			if (ball is null || ball.已死 || ball.禁忌) continue;
 			avgCap += ball.修为上限;
 			avgApt += ball.资质;
-			avgDamage += ball.伤害;
+			avgAttack += ball.攻击;
 			count++;
 		}
 		if (count > 0) {
 			avgCap /= count;
 			avgApt /= count;
-			avgDamage /= count;
+			avgAttack /= count;
 		} else {
 			avgCap = 120.0;
 			avgApt = 0.1;
-			avgDamage = 1.0;
+			avgAttack = 1.0;
 		}
 	}
 
 	/// <summary>由机缘发球区在出生格落格后调用：在机缘出生点当前位置生成一份机缘（普通白色机缘按累计绝对值，百分比机缘按百分比）。</summary>
-	public static void SpawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 伤害, bool isPercent = false) {
+	public static void SpawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent = false) {
 		var main = Instance;
 		if (main is null || !GodotObject.IsInstanceValid(main) || !main.IsInsideTree() || main._ending) return;
-		main.spawnOpportunityResource(worldPos, 灵机, 慧根, 续命, 凝脉, 伤害, isPercent);
+		main.spawnOpportunityResource(worldPos, 灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
 	}
 
-	private void spawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 伤害, bool isPercent) {
+	private void spawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent) {
 		var node = GlData.Opportunity.Instantiate<机缘>();
-		node.Setup(灵机, 慧根, 续命, 凝脉, 伤害, isPercent);
+		node.Setup(灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
 		node.GlobalPosition = worldPos;
 		地图.AddChild(node);
 		node.ResetPhysicsInterpolation();

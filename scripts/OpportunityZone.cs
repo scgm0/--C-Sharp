@@ -88,6 +88,9 @@ public partial class OpportunityZone : Control {
 		// 该段在发球区局部坐标（x ∈ [0, GridWidth]）中的起点/终点；随跑马灯滚动而变化。
 		public float StartX;
 		public float EndX;
+		// 命中段的序号（Pattern 下标）及它在段内的本地偏移（0..SegmentWidth，随 wrapped 坐标计算）。
+		public int SlotIndex;
+		public float LocalX;
 	}
 
 	public struct BallRequest {
@@ -155,7 +158,7 @@ public partial class OpportunityZone : Control {
 	public float Initial慧根 => FirstBall()?.Initial慧根 ?? 0f;
 	public float Initial续命 => FirstBall()?.Initial续命 ?? 0f;
 	public float Initial凝脉 => FirstBall()?.Initial凝脉 ?? 0f;
-	public float Initial伤害 => FirstBall()?.Initial伤害 ?? 0f;
+	public float Initial攻击 => FirstBall()?.Initial攻击 ?? 0f;
 	public bool IsFlightPercent {
 		get {
 			for (int i = 0; i < _balls.Count; i++) {
@@ -292,21 +295,50 @@ public partial class OpportunityZone : Control {
 	}
 
 	/// <summary>
-	/// 把落点 X 夹出格子隔墙范围：如果球心正好落在两格之间的灰色隔墙上，则按球心偏向一侧推回该格内部（返回仍落在格内）。
-	/// 判定与 SampleAt 使用同一坐标，避免“落在两个格子中间”归属不明。
+	/// 按发球区局部 X 坐标找到滚动后所在的段及段内偏移。
+	/// 与 SampleAt 使用同一套 wrapped = (_rollCarry + x) mod GridWidth 坐标，保证判定、推离隔墙、特效与绘制一致。
+	/// </summary>
+	private bool TryGetSegment(float x, out int slotIndex, out float localX) {
+		float wrapped = Mathf.PosMod(_rollCarry + x, GridWidth);
+		float acc = 0f;
+		for (int i = 0; i < Pattern.Length; i++) {
+			float w = Pattern[i].Width;
+			if (wrapped < acc + w) {
+				slotIndex = i;
+				localX = wrapped - acc;
+				return true;
+			}
+			acc += w;
+		}
+		slotIndex = -1;
+		localX = 0f;
+		return false;
+	}
+
+	/// <summary>该段主格左缘在发球区网格局部坐标中的位置（与 SyncCells 的 segX 相同）。</summary>
+	private float SegmentStartX(int slotIndex) {
+		float acc = 0f;
+		for (int i = 0; i < slotIndex; i++) acc += Pattern[i].Width;
+		return Mathf.PosMod(acc - _rollCarry, GridWidth);
+	}
+
+	/// <summary>
+	/// 把落点 X 移出格子隔墙范围：隔墙绘制在每段主格左缘（OpportunityCell._Draw：本地 x ∈ [0, wall)），
+	/// 跨右边界时随主格可见宽度截短（续格左缘不画隔墙）。球心落在隔墙内时，按球心偏向隔墙中线哪一侧推回相邻格子的内容区；
+	/// 返回值与 SampleAt 同一坐标系（x 不在隔墙内时原样返回）。
 	/// </summary>
 	public float ResolveLandingX(float ballX) {
 		float x = Mathf.Clamp(ballX, 0f, GridWidth - 0.01f);
-		// 段边界在 wrapped = acc（第 i 段起点，等同于第 i-1 段终点）；隔墙位于这些边界两侧各 CellWallWidth*0.5 内。
-		for (int i = 0; i < Pattern.Length; i++) {
-			float boundary = (i * SegmentWidth - _rollCarry) % GridWidth;
-			if (boundary < 0f) boundary += GridWidth;
-			float half = CellWallWidth * 0.5f;
-			float delta = x - boundary;
-			delta = Mathf.Wrap(delta + GridWidth * 0.5f, -GridWidth * 0.5f, GridWidth * 0.5f);
-			if (Mathf.Abs(delta) <= half) {
-				return Mathf.PosMod(boundary + (delta >= 0f ? half + 0.01f : -half - 0.01f), GridWidth);
-			}
+		if (!TryGetSegment(x, out int slot, out float local)) return x;
+		float startX = SegmentStartX(slot);
+		float visible = Mathf.Min(Pattern[slot].Width, GridWidth - startX);
+		float wall = Mathf.Min(CellWallWidth, visible);
+		// local 与 visible 来自同一 wrapped 坐标：local < wall 必然落在主格左缘的灰隔墙内（local ≥ visible 的部分属于续格，无墙）。
+		if (local < wall) {
+			const float margin = 0.01f;
+			return local < wall * 0.5f
+				? Mathf.PosMod(startX - margin, GridWidth)
+				: Mathf.PosMod(startX + wall + margin, GridWidth);
 		}
 		return x;
 	}
@@ -342,27 +374,36 @@ public partial class OpportunityZone : Control {
 
 	/// <summary>
 	/// 由 机缘小球 在落入格子（下缘接触条带上沿）瞬间调用：
-	/// 按小球落点的视觉位置找到它正下方的格子节点，把闪光/涟漪特效直接挂在该格子上（本地坐标，随格子一起滚动）。
+	/// 直接按落格采样段（SlotIndex + LocalX，与 SampleAt 同一坐标系）找到对应格子节点，
+	/// 把闪光/涟漪特效挂在该格子上（本地坐标，随格子一起滚动）；判定属于哪段与特效永远同一格。
 	/// </summary>
 	public void NotifyBallLanded(机缘小球 ball, SegmentSample sample, float ballX, Color ballColor) {
-		float zoneX = GridLeft + ballX;
 		bool isPercent = ball is not null && ball.IsPercent;
 		Color effectColor = sample.IsBirth ? ballColor : (isPercent ? ballColor : SegmentTint(sample.Kind));
 		float rippleDuration = sample.IsBirth ? 0.50f : 0.38f;
 		float rippleRadius = sample.IsBirth ? 40f : 28f;
 		bool applied = false;
-		if (_cells is not null) {
-			for (int i = 0; i < _cells.Length; i++) {
-				var cell = _cells[i];
-				if (cell is null || !cell.Visible) continue;
-				if (!cell.CoversLocal(zoneX, 0.75f)) continue;
-				float cellWall = cell.Secondary ? 0f : Mathf.Min(CellWallWidth, cell.Width);
-				Vector2 localRipple = new(Mathf.Clamp(zoneX - cell.Position.X, cellWall, cell.Width), BandHeight * 0.5f);
+		if (_cells is not null && sample.Valid && sample.SlotIndex >= 0 && sample.SlotIndex < Pattern.Length) {
+			OpportunityCell main = _cells[sample.SlotIndex * 2];
+			OpportunityCell wrap = _cells[sample.SlotIndex * 2 + 1];
+			OpportunityCell cell = null;
+			float localX = 0f;
+			if (main is not null && main.Visible && sample.LocalX < main.Width) {
+				// 段内偏移小于主格可见宽度：主格内容区（ResolveLandingX 已把落点移出左缘隔墙）。
+				cell = main;
+				localX = sample.LocalX;
+			} else if (wrap is not null && wrap.Visible) {
+				// 跨右边界被截到左侧的续格：本地偏移 = 段内偏移 - 主格可见宽度。
+				cell = wrap;
+				localX = sample.LocalX - (main?.Width ?? 0f);
+			}
+			if (cell is not null) {
+				Vector2 localRipple = new(Mathf.Clamp(localX, 0f, Mathf.Max(cell.Width, 0f)), BandHeight * 0.5f);
 				cell.TriggerLanding(effectColor, rippleDuration, rippleRadius, localRipple);
 				applied = true;
 			}
 		}
-		// 兜底：极端情况下落点不在任何可见格子上，退回到匹配采样段的主格子。
+		// 兜底：极端情况下（采样无效/对应格子不可用）退回到匹配采样段的主格子。
 		if (!applied && _cells is not null) {
 			for (int i = 0; i < _cells.Length; i += 2) {
 				var cell = _cells[i];
@@ -393,24 +434,28 @@ public partial class OpportunityZone : Control {
 
 	/// <summary>按面板内 X 坐标采样滚动后的段落：属性格返回其机缘类型，出生格返回 IsBirth=true 与关联类型。</summary>
 	public SegmentSample SampleAt(float x) {
-		float wrapped = ((_rollCarry + x) % GridWidth + GridWidth) % GridWidth;
-		float acc = 0f;
-		for (int i = 0; i < Pattern.Length; i++) {
-			float end = acc + Pattern[i].Width;
-			if (wrapped < end) {
-				float startLocal = end - Pattern[i].Width - _rollCarry;
-				startLocal %= GridWidth;
-				if (startLocal < 0f) startLocal += GridWidth;
-				if (Pattern[i].IsBirth) {
-					int prev = (i - 1 + Pattern.Length) % Pattern.Length;
-					while (Pattern[prev].IsBirth) prev = (prev - 1 + Pattern.Length) % Pattern.Length;
-					return new SegmentSample { Valid = true, IsBirth = true, Kind = Pattern[prev].Kind, StartX = startLocal, EndX = startLocal + Pattern[i].Width };
-				}
-				return new SegmentSample { Valid = true, IsBirth = false, Kind = Pattern[i].Kind, StartX = startLocal, EndX = startLocal + Pattern[i].Width };
-			}
-			acc = end;
+		if (!TryGetSegment(x, out int slot, out float local)) {
+			return new SegmentSample { Valid = false, IsBirth = false, Kind = 机缘类型.灵机 };
 		}
-		return new SegmentSample { Valid = false, IsBirth = false, Kind = 机缘类型.灵机 };
+		float w = Pattern[slot].Width;
+		float startLocal = SegmentStartX(slot);
+		机缘类型 kind;
+		if (Pattern[slot].IsBirth) {
+			int prev = (slot - 1 + Pattern.Length) % Pattern.Length;
+			while (Pattern[prev].IsBirth) prev = (prev - 1 + Pattern.Length) % Pattern.Length;
+			kind = Pattern[prev].Kind;
+		} else {
+			kind = Pattern[slot].Kind;
+		}
+		return new SegmentSample {
+			Valid = true,
+			IsBirth = Pattern[slot].IsBirth,
+			Kind = kind,
+			StartX = startLocal,
+			EndX = startLocal + w,
+			SlotIndex = slot,
+			LocalX = local
+		};
 	}
 
 	/// <summary>彩色百分比机缘球/拖尾的颜色：色相随时间循环的彩虹色（确定性、不含随机数）。</summary>

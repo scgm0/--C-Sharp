@@ -14,7 +14,7 @@ public partial class 机缘 : Area2D {
 	public double 慧根数值 { get; private set; }
 	public double 续命数值 { get; private set; }
 	public double 凝脉数值 { get; private set; }
-	public double 伤害数值 { get; private set; }
+	public double 攻击数值 { get; private set; }
 	public bool 百分比 { get; private set; }
 
 	private float _time;
@@ -26,12 +26,12 @@ public partial class 机缘 : Area2D {
 	private static readonly Color AnnouncementDimColor = new(0.62f, 0.64f, 0.70f, 0.82f);
 
 	/// <summary>机缘不再以单一「类型」决定效果：五类属性各自独立，任意非零项都会生效；名称按实际携带的属性集合生成。</summary>
-	public void Setup(double 灵机, double 慧根, double 续命, double 凝脉, double 伤害, bool isPercent = false) {
+	public void Setup(double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent = false) {
 		灵机数值 = 灵机;
 		慧根数值 = 慧根;
 		续命数值 = 续命;
 		凝脉数值 = 凝脉;
-		伤害数值 = 伤害;
+		攻击数值 = 攻击;
 		百分比 = isPercent;
 	}
 
@@ -138,9 +138,9 @@ public partial class 机缘 : Area2D {
 			ball.应用属性(设定.属性名.生命, cap);
 			gains.Add($"生命上限 +{cap}");
 		}
-		if (伤害数值 > 0.0) {
-			ball.应用属性(设定.属性名.伤害, 伤害数值);
-			gains.Add($"伤害 +{FormatAmount(伤害数值)}");
+		if (攻击数值 > 0.0) {
+			ball.应用属性(设定.属性名.攻击, 攻击数值);
+			gains.Add($"攻击 +{FormatAmount(攻击数值)}");
 		}
 		if (gains.Count > 0) {
 			GlData.MainLog(
@@ -199,11 +199,11 @@ public partial class 机缘 : Area2D {
 			ball.应用属性(设定.属性名.生命, cap);
 			gains.Add($"生命上限 +{凝脉数值:F0}%（+{cap}）");
 		}
-		if (伤害数值 > 0.0) {
-			double pct = 伤害数值 / 100.0;
-			double gain = Mathf.Max(Mathf.Snapped(ball.伤害 * pct, 0.1), 0.1);
-			ball.应用属性(设定.属性名.伤害, gain);
-			gains.Add($"伤害 +{伤害数值:F0}%（+{FormatAmount(gain)}）");
+		if (攻击数值 > 0.0) {
+			double pct = 攻击数值 / 100.0;
+			double gain = Mathf.Max(Mathf.Snapped(ball.攻击 * pct, 0.1), 0.1);
+			ball.应用属性(设定.属性名.攻击, gain);
+			gains.Add($"攻击 +{攻击数值:F0}%（+{FormatAmount(gain)}）");
 		}
 		if (gains.Count > 0) {
 			string text = $"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]拾取了[color=#{fxHex}][font_size=21]【百分比机缘·{typeName}】[/font_size][/color]，{string.Join("，", gains)}";

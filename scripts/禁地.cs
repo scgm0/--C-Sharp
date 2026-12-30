@@ -4,7 +4,7 @@ namespace 球武道.scripts;
 
 /// <summary>
 /// 禁地（传承倒计时归零后由传承转化而来，或出生即禁地）：
-/// 独立场景/脚本，四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、限制伤害并损耗生命；
+/// 独立场景/脚本，四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、限制攻击并损耗生命；
 /// 若闯入但未陨落则禁地覆灭（发出「禁地覆灭」公告并通知机缘发球区投球，携带遗泽快照决定小球初始属性）；
 /// 若武者被吸死则禁地吞噬精魄成长（阵营色混入、成长值++、引力与粒子增强），首次血祭宣告「禁地出世」；
 /// 成长圆满后化形为灰色禁忌之球降世（「禁忌降世」）。
@@ -196,14 +196,14 @@ public partial class 禁地 : Area2D {
 		_depleting = true;
 		if (_timerTween is not null && _timerTween.IsValid()) _timerTween.Kill();
 		double aptitude = SafeValue(属性.资质);
-		double damage = SafeValue(属性.伤害);
+		double attack = SafeValue(属性.攻击);
 		double life = SafeValue(属性.生命);
 		var ruinSnapshot = CreateAnnouncementSubject(AnnouncementRole.Ruin);
 		var tabooSnapshot = ball.CreateAnnouncementSubject(AnnouncementRole.Killer);
 		string ruinColor = _meshInstance2D2.Modulate.ToHtml();
 		DisableAndFree();
 		if (aptitude != 0.0) ball.应用属性(设定.属性名.资质, aptitude);
-		if (damage != 0.0) ball.应用属性(设定.属性名.伤害, damage);
+		if (attack != 0.0) ball.应用属性(设定.属性名.攻击, attack);
 		if (life > 0.0) {
 			int lifeGain = Mathf.Max(Mathf.CeilToInt((float)life), 1);
 			ball.应用属性(设定.属性名.生命上限, lifeGain);
@@ -216,7 +216,7 @@ public partial class 禁地 : Area2D {
 	}
 
 	private void AbsorbIntruder(Ball ball) {
-		float lifePenalty = Mathf.CeilToInt(ball.生命上限 * 0.01f + SafeValue(属性.生命, 1.0) * SafeValue(属性.伤害, 1.0));
+		float lifePenalty = Mathf.CeilToInt(ball.生命上限 * 0.01f + SafeValue(属性.生命, 1.0) * SafeValue(属性.攻击, 1.0));
 		// 吞噬精魄按闯入者「原身」结算，避免把本次临时分给闯入者的遗泽又加回禁地（否则每轮近似×1.5 指数膨胀）。
 		double ballAptitudeBefore = SafeFinite(ball.资质);
 		double ballCultivationBefore = SafeFinite(ball.修为);
@@ -227,11 +227,11 @@ public partial class 禁地 : Area2D {
 			if (SafeValue(属性.资质) != 0.0) ball.应用属性(设定.属性名.资质, SafeValue(属性.资质) * 0.5);
 			if (SafeValue(属性.修为) != 0.0) ball.应用属性(设定.属性名.修为, SafeValue(属性.修为) * 0.5);
 		}
-		if (SafeValue(属性.伤害) > 0.0) {
+		if (SafeValue(属性.攻击) > 0.0) {
 			// 原始规则：遗泽伤害作为上限，将闯入者伤害重设为不高于该值（而不是继续叠加）。
-			float cappedDamage = Mathf.Min((float)SafeValue(属性.伤害), (float)(ball.伤害 * (1.0 + (int)ball.境界 * 0.1)));
-			double damageDelta = cappedDamage - ball.伤害;
-			if (damageDelta != 0.0) ball.应用属性(设定.属性名.伤害, damageDelta);
+			float cappedAttack = Mathf.Min((float)SafeValue(属性.攻击), (float)(ball.攻击 * (1.0 + (int)ball.境界 * 0.1)));
+			double attackDelta = cappedAttack - ball.攻击;
+			if (attackDelta != 0.0) ball.应用属性(设定.属性名.攻击, attackDelta);
 		}
 		if (lifePenalty != 0f) ball.应用属性(设定.属性名.生命, -lifePenalty);
 
@@ -255,7 +255,7 @@ public partial class 禁地 : Area2D {
 				Aptitude = SafeValue(属性.资质),
 				Cultivation = SafeValue(属性.修为),
 				Life = SafeValue(属性.生命),
-				Damage = SafeValue(属性.伤害),
+				Attack = SafeValue(属性.攻击),
 				Color = _meshInstance2D2.Modulate
 			};
 			GlData.NotifyRuinCollapsed(legacy);
@@ -271,14 +271,14 @@ public partial class 禁地 : Area2D {
 		double oldAptitude = SafeValue(属性.资质);
 		double oldCultivation = SafeValue(属性.修为);
 		double oldLife = SafeValue(属性.生命);
-		double oldDamage = SafeValue(属性.伤害);
-		// 生命/伤害成长按 (realm + 1) 结算，武徒（realm=0）时也能获得一重境界的基础成长。
+		double oldAttack = SafeValue(属性.攻击);
+		// 生命/攻击成长按 (realm + 1) 结算，武徒（realm=0）时也能获得一重境界的基础成长。
 		int growthRealm = realm + 1;
 		属性 = 属性 with {
 			资质 = oldAptitude + ballAptitudeBefore * (1.0 + realm * 0.01) * GrowthGainScale,
 			修为 = oldCultivation + (ballCultivationBefore * 0.05 * (1.0 + realm * 0.05) + ballTotalBefore * 0.01) * GrowthGainScale,
 			生命 = oldLife + ball.生命上限 * 0.05 * (growthRealm * 0.1) * GrowthGainScale,
-			伤害 = oldDamage + ball.伤害 * (growthRealm * 0.02) * GrowthGainScale
+			攻击 = oldAttack + ball.攻击 * (growthRealm * 0.02) * GrowthGainScale
 		};
 		_growth = Mathf.Min(_growth + 1, MaxGrowth);
 		if (_growth == 1) {

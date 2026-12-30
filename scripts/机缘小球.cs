@@ -17,7 +17,7 @@ public partial class 机缘小球 : Node2D {
 	private const float Percent慧根 = 5f;
 	private const float Percent续命 = 8f;
 	private const float Percent凝脉 = 8f;
-	private const float Percent伤害 = 4f;
+	private const float Percent攻击 = 4f;
 	private const float TipBoxWidth = 160f;
 	private const float TipBoxHeight = 26f;
 	private const float TipFadeDuration = 0.22f;
@@ -46,12 +46,12 @@ public partial class 机缘小球 : Node2D {
 	private float _initial慧根;
 	private float _initial续命;
 	private float _initial凝脉;
-	private float _initial伤害;
+	private float _initial攻击;
 	private float _percentInitial灵机;
 	private float _percentInitial慧根;
 	private float _percentInitial续命;
 	private float _percentInitial凝脉;
-	private float _percentInitial伤害;
+	private float _percentInitial攻击;
 	private const float TabooPercentWeight = 0.5f;
 	private const float TabooPercentCap = 12f;
 	private Line2D _trail;
@@ -69,7 +69,7 @@ public partial class 机缘小球 : Node2D {
 	public float PercentInitial慧根 => _percentInitial慧根;
 	public float PercentInitial续命 => _percentInitial续命;
 	public float PercentInitial凝脉 => _percentInitial凝脉;
-	public float PercentInitial伤害 => _percentInitial伤害;
+	public float PercentInitial攻击 => _percentInitial攻击;
 	public bool IsFalling => _active;
 	public bool IsFlying => _flightActive;
 	public OpportunityZone.机缘类型 Kind => _kind;
@@ -79,12 +79,12 @@ public partial class 机缘小球 : Node2D {
 	public float Attr慧根 => _attr慧根;
 	public float Attr续命 => _attr续命;
 	public float Attr凝脉 => _attr凝脉;
-	public float Attr伤害 => _secondary;
+	public float Attr攻击 => _secondary;
 	public float Initial灵机 => _initial灵机;
 	public float Initial慧根 => _initial慧根;
 	public float Initial续命 => _initial续命;
 	public float Initial凝脉 => _initial凝脉;
-	public float Initial伤害 => _initial伤害;
+	public float Initial攻击 => _initial攻击;
 	public double PrimaryValue => _kind switch {
 		OpportunityZone.机缘类型.灵机 => _attr灵机,
 		OpportunityZone.机缘类型.慧根 => _attr慧根,
@@ -144,7 +144,7 @@ public partial class 机缘小球 : Node2D {
 		_initial慧根 = 0f;
 		_initial续命 = 0f;
 		_initial凝脉 = 0f;
-		_initial伤害 = 0f;
+		_initial攻击 = 0f;
 		_tipText = "";
 		if (_isPercent) {
 			RollPercentAttributes();
@@ -159,19 +159,19 @@ public partial class 机缘小球 : Node2D {
 			double apt = Mathf.Max(legacy.Aptitude, 0.0);
 			double cult = Mathf.Max(legacy.Cultivation, 0.0);
 			double life = Mathf.Max(legacy.Life, 0.0);
-			double dmg = Mathf.Max(legacy.Damage, 0.0);
+			double dmg = Mathf.Max(legacy.Attack, 0.0);
 			_initial灵机 = Snap1(Mathf.Max(cult * 1.0 + apt * 20.0 * (1.0 + growthT) + 40.0 * (1.0 + growthT), 20.0));
 			_initial慧根 = Snap1(Mathf.Max(apt * 1.2 + 1.0 * (1.0 + growthT), 0.2));
 			_initial续命 = Mathf.Max((float)(16.0 + (life / 100.0) * (1.0 + growthT) * 8.0), 16f);
 			_initial凝脉 = Mathf.Max((float)Mathf.Ceil(life * 0.4 * (1.0 + growthT) + 40.0 * (1.0 + growthT)), 40f);
-			_initial伤害 = Snap1(Mathf.Max(dmg * 0.4 * (1.0 + growthT), 1.0));
+			_initial攻击 = Snap1(Mathf.Max(dmg * 0.4 * (1.0 + growthT), 1.0));
 		} else {
-			Main.GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgDamage, out double currentYear);
+			Main.GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgAttack, out double currentYear);
 			_initial灵机 = FormatNumber(Mathf.Max(avgCap * 0.5, 20.0));
 			_initial慧根 = FormatNumber(Mathf.Max(avgApt * 1.0 + 1.0, 0.2));
 			_initial续命 = (float)Mathf.Max(16.0 + currentYear * 1.0, 16.0);
 			_initial凝脉 = (float)Mathf.Max(Mathf.CeilToInt((float)avgCap * 0.5f + 40f), 40f);
-			_initial伤害 = FormatNumber(Mathf.Max(avgDamage * 0.4, 1.0));
+			_initial攻击 = FormatNumber(Mathf.Max(avgAttack * 0.4, 1.0));
 			growthT = 0f;
 		}
 		// 机缘类型（初始属性类别）：在四类属性中等概率随机，保证每个属性都有机会成为初始属性；
@@ -190,20 +190,20 @@ public partial class 机缘小球 : Node2D {
 				break;
 			default:
 				_attr凝脉 = _initial凝脉;
-				_secondary = _initial伤害;
+				_secondary = _initial攻击;
 				break;
 		}
 	}
 
 	/// <summary>
-	/// 特殊（百分比）机缘球的初始属性：初始即拥有全部五类属性（灵机/慧根/续命/凝脉/伤害都非零），
-	/// 并由陨落禁忌球的属性（资质/伤害/生命上限/生命/武圣境界）确定性换算初始百分比（无随机）。
+	/// 特殊（百分比）机缘球的初始属性：初始即拥有全部五类属性（灵机/慧根/续命/凝脉/攻击都非零），
+	/// 并由陨落禁忌球的属性（资质/攻击/生命上限/生命/武圣境界）确定性换算初始百分比（无随机）。
 	/// </summary>
 	private void RollPercentAttributes() {
-		_initial灵机 = _initial慧根 = _initial续命 = _initial凝脉 = _initial伤害 = 0f;
+		_initial灵机 = _initial慧根 = _initial续命 = _initial凝脉 = _initial攻击 = 0f;
 		_kind = (OpportunityZone.机缘类型)GD.RandRange(0, 3);
 		double apt = _tabooLegacy.Aptitude;
-		double dmg = _tabooLegacy.Damage;
+		double dmg = _tabooLegacy.Attack;
 		double hpCap = _tabooLegacy.LifeCap;
 		double hp = _tabooLegacy.Life;
 		int realm = _tabooLegacy.Realm;
@@ -217,12 +217,12 @@ public partial class 机缘小球 : Node2D {
 		_percentInitial慧根 = ClampPercent(Percent慧根 + AptContrib(apt) + DmgContrib(dmg) * 0.5f);
 		_percentInitial续命 = ClampPercent(Percent续命 + HPContrib(hpCap) * 0.75f + (float)(hp / hpCap) * 2.0f);
 		_percentInitial凝脉 = ClampPercent(Percent凝脉 + HPContrib(hpCap) + DmgContrib(dmg) * 1.5f * tabooBoost);
-		_percentInitial伤害 = ClampPercent(Percent伤害 + DmgContrib(dmg) * tabooBoost);
+		_percentInitial攻击 = ClampPercent(Percent攻击 + DmgContrib(dmg) * tabooBoost);
 		_attr灵机 = _percentInitial灵机;
 		_attr慧根 = _percentInitial慧根;
 		_attr续命 = _percentInitial续命;
 		_attr凝脉 = _percentInitial凝脉;
-		_secondary = _percentInitial伤害;
+		_secondary = _percentInitial攻击;
 	}
 
 	private static float ClampPercent(float value) {
@@ -238,8 +238,8 @@ public partial class 机缘小球 : Node2D {
 		return (float)Mathf.Min(Mathf.Log(1.0 + aptitude * 0.25) * 2.0, 6.0) * TabooPercentWeight;
 	}
 
-	private static float DmgContrib(double damage) {
-		return (float)Mathf.Min(Mathf.Max((damage - 1.0) * 0.5, 0.0), 6.0) * TabooPercentWeight;
+	private static float DmgContrib(double attack) {
+		return (float)Mathf.Min(Mathf.Max((attack - 1.0) * 0.5, 0.0), 6.0) * TabooPercentWeight;
 	}
 
 	/// <summary>落入属性格：把该格对应的属性叠加到小球上（方案1按初始值的固定线性百分比，方案2按百分比幅度）。</summary>
@@ -257,7 +257,7 @@ public partial class 机缘小球 : Node2D {
 					break;
 				default:
 					_attr凝脉 += Percent凝脉;
-					_secondary += Percent伤害;
+					_secondary += Percent攻击;
 					break;
 			}
 			_kind = kind;
@@ -276,7 +276,7 @@ public partial class 机缘小球 : Node2D {
 				break;
 			default:
 				_attr凝脉 += _initial凝脉 * CellInitialPercent;
-				_secondary += _initial伤害 * CellInitialPercent;
+				_secondary += _initial攻击 * CellInitialPercent;
 				break;
 		}
 		_kind = kind;
@@ -518,13 +518,13 @@ public partial class 机缘小球 : Node2D {
 			if (_attr慧根 > 0f) parts.Add($"资质 +{_attr慧根:F0}%");
 			if (_attr续命 > 0f) parts.Add($"寿命 +{_attr续命:F0}%");
 			if (_attr凝脉 > 0f) parts.Add($"生命上限 +{_attr凝脉:F0}%");
-			if (_secondary > 0f) parts.Add($"伤害 +{_secondary:F0}%");
+			if (_secondary > 0f) parts.Add($"攻击 +{_secondary:F0}%");
 		} else {
 			if (_attr灵机 > 0f) parts.Add($"修为 +{_attr灵机:F1}");
 			if (_attr慧根 > 0f) parts.Add($"资质 +{_attr慧根:F1}");
 			if (_attr续命 > 0f) parts.Add($"寿命 +{_attr续命:F0}");
 			if (_attr凝脉 > 0f) parts.Add($"生命上限 +{_attr凝脉:F0}");
-			if (_secondary > 0f) parts.Add($"伤害 +{_secondary:F1}");
+			if (_secondary > 0f) parts.Add($"攻击 +{_secondary:F1}");
 		}
 		if (parts.Count == 0) return _isPercent ? "百分比机缘…" : "探索机缘…";
 		if (parts.Count == 1) return parts[0];

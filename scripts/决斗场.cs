@@ -7,7 +7,7 @@ namespace 球武道.scripts;
 
 /// <summary>
 /// 决斗场：大世界年满后开启的终局战场。
-/// 四色阵营各按「境界最高、伤害最高、当前生命最高」顺延选出至多三名武者（去重，每色最多 3 人，总计最多 12 人），
+/// 四色阵营各按「境界最高、攻击最高、当前生命最高」顺延选出至多三名武者（去重，每色最多 3 人，总计最多 12 人），
 /// 所有存活禁忌之球一并入场；禁地、传承、机缘等地图物件与 HUD/年月计时全部停止。
 /// 同阵营切磋与指导在决斗场中被禁用（仅保留物理弹开），场地分阶段向中心收缩以加快进程，
 /// 最后存活的一个阵营（或唯一幸存的禁忌之球）获胜。
@@ -320,7 +320,7 @@ public partial class 决斗场 : Node2D {
 
 	public static List<Ball> SelectRoster(IReadOnlyList<Ball> active) => SelectRosterWithRoles(active, null);
 
-	/// <summary>选出四色各 3 名（境界/伤害/当前生命之选，去重）与全部禁忌；roles 记录每名入选者的席位标签。</summary>
+	/// <summary>选出四色各 3 名（境界/攻击/当前生命之选，去重）与全部禁忌；roles 记录每名入选者的席位标签。</summary>
 	private static List<Ball> SelectRosterWithRoles(IReadOnlyList<Ball> active, Dictionary<Ball, string> roles) {
 		var roster = new List<Ball>(16);
 		var picked = new HashSet<Ball>();
@@ -334,7 +334,7 @@ public partial class 决斗场 : Node2D {
 			}
 			if (pool.Count == 0) continue;
 			AddBest(pool, picked, roster, CompareRealm, roles, $"{faction}方·境界之选");
-			AddBest(pool, picked, roster, CompareDamage, roles, $"{faction}方·伤害之选");
+			AddBest(pool, picked, roster, CompareAttack, roles, $"{faction}方·攻击之选");
 			AddBest(pool, picked, roster, CompareLife, roles, $"{faction}方·生命之选");
 		}
 		for (int i = 0; i < active.Count; i++) {
@@ -376,8 +376,8 @@ public partial class 决斗场 : Node2D {
 		return b.修为.CompareTo(a.修为);
 	}
 
-	private static int CompareDamage(Ball a, Ball b) {
-		int c = b.伤害.CompareTo(a.伤害);
+	private static int CompareAttack(Ball a, Ball b) {
+		int c = b.攻击.CompareTo(a.攻击);
 		if (c != 0) return c;
 		return CompareRealm(a, b);
 	}
@@ -716,7 +716,7 @@ public partial class 决斗场 : Node2D {
 
 	private static string FormatFighterLine(Ball b) {
 		string realm = b.禁忌 ? 设定.禁忌境界名 : b.RealmName;
-		return $"{b.名字}【{realm}】  生命 {b.生命}/{b.生命上限}  伤害 {b.伤害:F1}  资质 {b.资质:F1}  杀敌 {b.击杀数}";
+		return $"{b.名字}【{realm}】  生命 {b.生命}/{b.生命上限}  攻击 {b.攻击:F1}  资质 {b.资质:F1}  杀敌 {b.击杀数}";
 	}
 
 	private void UpdateStatusUI(bool force = false) {
