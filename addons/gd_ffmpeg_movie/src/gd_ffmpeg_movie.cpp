@@ -1069,7 +1069,7 @@ private:
 	bool sdk_mode_ = false;
 	bool sdk_hevc_ = false;
 	bool sdk_initialized_ = false;
-	int max_bitrate_kbps_ = 8000;
+	int max_bitrate_kbps_ = 12000;
 	NvencSdkEncoder *sdk_encoder_ = nullptr;
 	std::string sdk_preset_ = "p6";
 	uint64_t sdk_mux_usec_ = 0;
@@ -1198,9 +1198,9 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	sdk_preset_ = preset;
 
 	// 峰值码率上限（kbps）：真正决定复杂画面的文件大小和码流上限。
-	// 默认 8000 kbps：提高复杂画面/暗部/文字清晰度（较 2600/3000 码率显著提升）；
-	// 需要更小体积时可在项目设置中下调到 3000~6000。
-	int max_bitrate_kbps = int(ps->get_setting("gd_movie_writer/max_bitrate_kbps", 8000));
+	// 默认 12000 kbps（12 Mbps）：提高复杂画面/暗部/文字清晰度（较 8000 进一步提升）；
+	// 需要更小体积时可在项目设置中下调到 3000~8000。
+	int max_bitrate_kbps = int(ps->get_setting("gd_movie_writer/max_bitrate_kbps", 12000));
 	if (max_bitrate_kbps < 500) {
 		max_bitrate_kbps = 500;
 	} else if (max_bitrate_kbps > 100000) {
