@@ -18,7 +18,7 @@ namespace 球武道.scripts;
 /// 从网易云音乐歌单拉取鸣潮相关曲目，按需下载 MP3 到用户目录缓存并随机循环播放。
 /// 用 AudioStreamPlayer 播放，--write-movie 录制时声音会自动进入电影音轨，无需后期再加 BGM。
 /// 快捷键：F7 播放/暂停，F8 下一首，F9 切换音量，F10 静音。
-/// 曲名超过 HUD 宽度时自动跑马灯滚动；可配置项（歌单 ID、音量、时长过滤、缓存上限、HUD 位置与字号、
+/// 曲名自动跑马灯滚动（短曲名也滚动）；可配置项（歌单 ID、音量、时长过滤、缓存上限、HUD 位置与字号、
 /// 跑马灯速度）均通过 `[Export]` 属性写入 scenes/MusicPlayer.tscn，可在编辑器中直接修改。
 /// </summary>
 public partial class MusicPlayer : Node {
@@ -57,7 +57,7 @@ public partial class MusicPlayer : Node {
 	[Export(PropertyHint.Range, "1,1000,1")]
 	public int CacheMaxSongs { get; set; } = 10;
 
-	/// <summary>曲名超过 HUD 宽度（MusicHud/MusicClip 节点尺寸）时的跑马灯滚动速度（像素/秒）；设为 0 则只裁切不滚动。</summary>
+	/// <summary>曲名跑马灯滚动速度（像素/秒）；设为 0 则只裁切不滚动。</summary>
 	[ExportGroup("曲名 HUD")]
 	[Export(PropertyHint.Range, "0,200,1")]
 	public float MarqueeSpeed { get; set; } = 42f;
@@ -176,25 +176,34 @@ public partial class MusicPlayer : Node {
 		_hudLabel.ClipText = false;
 		_hudLabel.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
 		_hudLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
-		SetHudText("♪ 音乐准备中…");
+		SetHudText("♪ 音乐准备中…", false);
 	}
 
-	/// <summary>更新 HUD 文案；文字宽度超过裁切容器宽度时切换为跑马灯滚动模式。</summary>
-	private void SetHudText(string text) {
+	/// <summary>更新 HUD 文案；正在播放/暂停/静音中的曲名（含短曲名）启用跑马灯循环滚动，
+	/// 音量提示、加载中、网络错误等临时/状态文字则静态显示不滚动。</summary>
+	private void SetHudText(string text, bool scroll) {
 		if (_hudLabel is null || text == _marqueeDisplayedText) return;
 		_marqueeDisplayedText = text;
 		_marqueeTime = 0.0;
 		_hudLabel.Position = new Vector2(0f, 0f);
+		if (string.IsNullOrEmpty(text)) {
+			_hudLabel.Text = "";
+			_hudLabel.Size = new Vector2(1f, _hudClip.Size.Y);
+			_marqueeCycleWidth = 0.0;
+			_marqueeActive = false;
+			return;
+		}
 		float textWidth = MeasureHudText(text);
-		float clipWidth = _hudClip.Size.X;
-		if (textWidth > clipWidth) {
-			// 重复一遍曲名并在中间留间隔，使滚动从末尾回到开头时首尾相接无跳变。
+		if (scroll && MarqueeSpeed > 0f) {
 			float gapWidth = MeasureHudText(MarqueeGap);
+			// 重复两遍并在中间留间隔，使滚动从末尾回到开头时首尾相接无跳变；
+			// 短曲名与长曲名同样循环滚动，滚动速度一致。
 			_hudLabel.Text = text + MarqueeGap + text;
 			_hudLabel.Size = new Vector2(textWidth * 2f + gapWidth, _hudClip.Size.Y);
 			_marqueeCycleWidth = textWidth + gapWidth;
-			_marqueeActive = true;
+			_marqueeActive = _marqueeCycleWidth > 0.0;
 		} else {
+			// 临时状态/状态提示：静态左对齐显示，不滚动。
 			_hudLabel.Text = text;
 			_hudLabel.Size = new Vector2(Math.Max(textWidth, 1f), _hudClip.Size.Y);
 			_marqueeCycleWidth = 0.0;
@@ -750,16 +759,18 @@ public partial class MusicPlayer : Node {
 	private void UpdateHud() {
 		if (_hudLabel is null) return;
 		string text;
+		bool scroll = false;
 		if (_tempUntil != 0 && Time.GetTicksMsec() < _tempUntil) {
 			text = _tempText;
 		} else if (_current is not null) {
 			text = (_paused ? "♫ 已暂停 · " : "♪ ") + _current.DisplayName + (_muted ? " [静音]" : "");
+			scroll = true; // 仅曲名（含短曲名）滚动；临时状态与状态提示不滚
 		} else if (!string.IsNullOrEmpty(_statusText)) {
 			text = _statusText;
 		} else {
 			text = "♪ 音乐准备中…";
 		}
-		SetHudText(text);
+		SetHudText(text, scroll);
 	}
 
 	// ---------------------------------------------------------------- 数据模型
