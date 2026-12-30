@@ -1,0 +1,39 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/MusicPlayer.cs" id="1_music"]
+
+[node name="MusicPlayer" type="Node"]
+process_mode = 3
+script = ExtResource("1_music")
+PlaylistId = 9110196326
+Enabled = true
+VolumeDb = -6.0
+MinDurationSeconds = 45.0
+CacheMaxSongs = 10
+MarqueeSpeed = 42.0
+MarqueeGap = "　　"
+
+[node name="MusicStream" type="AudioStreamPlayer" parent="."]
+process_mode = 3
+volume_db = -6.0
+bus = &"Master"
+
+
+[node name="MusicHud" type="CanvasLayer" parent="."]
+layer = 4
+
+[node name="MusicClip" type="Control" parent="MusicHud"]
+clip_contents = true
+offset_left = 46.0
+offset_top = 1050.0
+offset_right = 396.0
+offset_bottom = 1074.0
+mouse_filter = 2
+
+[node name="MusicLabel" type="Label" parent="MusicHud/MusicClip"]
+offset_right = 350.0
+offset_bottom = 24.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.8)
+theme_override_font_sizes/font_size = 15
+vertical_alignment = 1
