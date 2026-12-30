@@ -1,0 +1,119 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/禁地.cs" id="1_ruin1"]
+[ext_resource type="Shader" path="res://assets/circle.gdshader" id="2_kicxu"]
+[ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="3_4glw6"]
+[ext_resource type="Shader" path="res://assets/ruin_aura.gdshader" id="4_aura1"]
+[ext_resource type="Shader" path="res://assets/growth_ring.gdshader" id="5_grow1"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_aura"]
+size = Vector2(132, 132)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_aura"]
+resource_local_to_scene = true
+shader = ExtResource("4_aura1")
+shader_parameter/mature = 1.0
+shader_parameter/growth = 0.0
+shader_parameter/intensity = 1.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_co8i7"]
+size = Vector2(20, 20)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_jox80"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_bno7y"]
+resource_local_to_scene = true
+shader = ExtResource("2_kicxu")
+shader_parameter/outer_radius = 0.8
+shader_parameter/inner_radius = 0.92
+shader_parameter/turn = 0.0
+shader_parameter/blur = 0.05
+shader_parameter/fill_ratio = 0.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_21gk8"]
+size = Vector2(40, 40)
+
+[sub_resource type="QuadMesh" id="QuadMesh_grow"]
+size = Vector2(58, 58)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_grow"]
+resource_local_to_scene = true
+shader = ExtResource("5_grow1")
+shader_parameter/progress = 0.0
+
+[sub_resource type="Curve" id="Curve_x0hyw"]
+_data = [Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="CurveTexture" id="CurveTexture_oqys8"]
+curve = SubResource("Curve_x0hyw")
+
+[sub_resource type="Curve" id="Curve_nh1kx"]
+_data = [Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="CurveTexture" id="CurveTexture_5rl0y"]
+curve = SubResource("Curve_nh1kx")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_0w1qm"]
+particle_flag_disable_z = true
+emission_shape = 6
+emission_ring_axis = Vector3(0, 0, 1)
+emission_ring_height = 40.0
+emission_ring_radius = 40.0
+emission_ring_inner_radius = 20.0
+emission_ring_cone_angle = 90.0
+orbit_velocity_min = 0.15
+orbit_velocity_max = 0.5
+orbit_velocity_curve = SubResource("CurveTexture_oqys8")
+gravity = Vector3(0, 0, 0)
+radial_accel_min = -120.0
+radial_accel_max = -120.0
+radial_accel_curve = SubResource("CurveTexture_5rl0y")
+scale_min = 0.035
+scale_max = 0.075
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_g7qd8"]
+radius = 60.0
+
+[node name="禁地" type="Area2D"]
+z_index = -1
+collision_layer = 15
+collision_mask = 15
+script = ExtResource("1_ruin1")
+
+[node name="Aura" type="MeshInstance2D" parent="."]
+show_behind_parent = true
+material = SubResource("ShaderMaterial_aura")
+mesh = SubResource("QuadMesh_aura")
+
+[node name="MeshInstance2D" type="MeshInstance2D" parent="."]
+mesh = SubResource("QuadMesh_co8i7")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("RectangleShape2D_jox80")
+
+[node name="MeshInstance2D2" type="MeshInstance2D" parent="."]
+material = SubResource("ShaderMaterial_bno7y")
+mesh = SubResource("QuadMesh_21gk8")
+
+[node name="GrowthRing" type="MeshInstance2D" parent="."]
+material = SubResource("ShaderMaterial_grow")
+mesh = SubResource("QuadMesh_grow")
+
+[node name="GPUParticles2D" type="GPUParticles2D" parent="."]
+emitting = false
+amount = 5
+texture = ExtResource("3_4glw6")
+process_material = SubResource("ParticleProcessMaterial_0w1qm")
+
+[node name="Area2D" type="Area2D" parent="."]
+gravity_space_override = 1
+gravity_point = true
+gravity_point_unit_distance = 40.0
+gravity_point_center = Vector2(0, 0)
+gravity_direction = Vector2(0, 0)
+gravity = 0.0
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Area2D"]
+shape = SubResource("CircleShape2D_g7qd8")

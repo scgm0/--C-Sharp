@@ -2,6 +2,8 @@
 
 [ext_resource type="Shader" uid="uid://bdpu0pmlfkhpd" path="res://assets/circle.gdshader" id="1_t61ry"]
 [ext_resource type="Script" uid="uid://ckaumvmlwx3m7" path="res://scripts/Ball.cs" id="1_ub8f3"]
+[ext_resource type="Shader" uid="uid://bbvoun0xgryrq" path="res://assets/glow.gdshader" id="2_glow1"]
+[ext_resource type="Script" uid="uid://k71l7ndrvwn4" path="res://scripts/BallBadge.cs" id="3_badge1"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_n1buk"]
 friction = 0.0
@@ -33,6 +35,13 @@ shader_parameter/inner_radius = 0.95
 shader_parameter/turn = 0.0
 shader_parameter/blur = 0.05
 shader_parameter/fill_ratio = 0.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_glow1"]
+flip_faces = true
+size = Vector2(84, 84)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_glow1"]
+shader = ExtResource("2_glow1")
 
 [node name="Ball" type="RigidBody2D" unique_id=554162041]
 z_index = 5
@@ -120,3 +129,15 @@ theme_override_colors/font_outline_color = Color(0.243137, 0.243137, 0.243137, 1
 theme_override_constants/outline_size = 5
 horizontal_alignment = 1
 vertical_alignment = 1
+
+[node name="SpecialBadge" type="Node2D" parent="." unique_id=312871611]
+visible = false
+z_index = 11
+script = ExtResource("3_badge1")
+
+[node name="Glow" type="MeshInstance2D" parent="Body" unique_id=990127746]
+show_behind_parent = true
+z_index = -2
+z_as_relative = true
+material = SubResource("ShaderMaterial_glow1")
+mesh = SubResource("QuadMesh_glow1")

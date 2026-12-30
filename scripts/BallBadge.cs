@@ -45,6 +45,7 @@ public partial class BallBadge : Node2D {
 	private int _leaderMask;
 	private bool _above;
 	private float _plateTop;
+	private float _drawnCenterOffset;
 
 	/// <summary>牌匾是否挂在境界标签上方（靠近底部边界时）。</summary>
 	public bool IsAbove => _above;
@@ -91,26 +92,51 @@ public partial class BallBadge : Node2D {
 
 	public override void _Process(double delta) {
 		if (!IsShowing) return;
+		bool verticalChanged = false;
 		bool above = GlobalPosition.Y > FlipAboveThresholdY;
 		if (above != _above) {
 			_above = above;
 			float realmTopNow = GetParentBall()?.GetRealmLabelTopLocal() ?? RealmLabelFallbackTop;
 			_lastRealmTop = realmTopNow;
 			_plateTop = above ? realmTopNow - PlateGapFromLabel - PlateHeight : BelowBottom - PlateHeight;
-			NotifyParent();
-			QueueRedraw();
-			return;
-		}
-		// 境界字号变化会改变“境界标签上方”位置，仅在挂上方时需要重绘。
-		if (_above) {
+			verticalChanged = true;
+		} else if (_above) {
+			// 境界字号变化会改变“境界标签上方”位置，仅在挂上方时需要重绘。
 			float top = GetParentBall()?.GetRealmLabelTopLocal() ?? RealmLabelFallbackTop;
 			if (Mathf.Abs(top - _lastRealmTop) > 0.25f) {
 				_lastRealmTop = top;
 				_plateTop = top - PlateGapFromLabel - PlateHeight;
-				NotifyParent();
-				QueueRedraw();
+				verticalChanged = true;
 			}
 		}
+
+		// 水平内收量取决于球当前的全局 X：球移动经过边界时必须重新计算并重绘，
+		// 否则之前烘焙进绘制指令的偏移会残留，导致牌匾与球心/连接线错位。
+		bool horizontalChanged = false;
+		Span<IconKind> icons = stackalloc IconKind[4];
+		int count = CollectIcons(icons);
+		if (count > 0) {
+			float contentWidth = 0f;
+			for (int i = 0; i < count; i++) contentWidth += HalfWidth(icons[i]) * 2f;
+			contentWidth += IconGap * (count - 1);
+			float halfWidth = (contentWidth + PlatePadX * 2f) * 0.5f;
+			float desiredOffset = ComputeCenterOffset(halfWidth);
+			if (Mathf.Abs(desiredOffset - _drawnCenterOffset) > 0.25f) horizontalChanged = true;
+		}
+
+		if (verticalChanged) NotifyParent();
+		if (verticalChanged || horizontalChanged) QueueRedraw();
+	}
+
+	/// <summary>计算牌匾为了让开左右侧栏所需施加的水平偏移量。</summary>
+	private float ComputeCenterOffset(float halfWidth) {
+		float globalX = GlobalPosition.X;
+		float minGlobal = ArenaLeft + halfWidth + 4f;
+		float maxGlobal = ArenaRight - halfWidth - 4f;
+		if (minGlobal > maxGlobal) return 0f;
+		if (globalX < minGlobal) return minGlobal - globalX;
+		if (globalX > maxGlobal) return maxGlobal - globalX;
+		return 0f;
 	}
 
 	private float _lastRealmTop = float.NaN;
@@ -162,14 +188,9 @@ public partial class BallBadge : Node2D {
 		_plateTop = plateTop;
 
 		// 水平方向收进场地可视范围（侧栏会遮住 x<420 / x>1500 的区域），避免宽牌匾被裁掉。
-		float globalX = GlobalPosition.X;
-		float centerOffset = 0f;
-		float minGlobal = ArenaLeft + halfWidth + 4f;
-		float maxGlobal = ArenaRight - halfWidth - 4f;
-		if (minGlobal <= maxGlobal) {
-			if (globalX < minGlobal) centerOffset = minGlobal - globalX;
-			else if (globalX > maxGlobal) centerOffset = maxGlobal - globalX;
-		}
+		// 球移动时由 _Process 检测所需偏移变化并触发重绘。
+		float centerOffset = ComputeCenterOffset(halfWidth);
+		_drawnCenterOffset = centerOffset;
 		float plateLeft = -halfWidth + centerOffset;
 
 		// 与球之间的细连接线，使牌匾读作挂件而不是悬浮物。

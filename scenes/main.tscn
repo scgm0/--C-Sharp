@@ -6,6 +6,9 @@
 [ext_resource type="LabelSettings" uid="uid://t6gs2dhkqdxe" path="res://assets/榜单.tres" id="4_u81o2"]
 [ext_resource type="Script" uid="uid://dpsif6fot7be5" path="res://scripts/杀戮榜.cs" id="4_yl8ev"]
 [ext_resource type="Script" uid="uid://cras3vv7ug43" path="res://scripts/资质榜.cs" id="5_lndp6"]
+[ext_resource type="Shader" uid="uid://c0w3uyk7lnaw3" path="res://assets/ui_background.gdshader" id="6_uibg1"]
+[ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="7_dust1"]
+[ext_resource type="Script" uid="uid://cap757jderuuq" path="res://scripts/OpportunityZone.cs" id="8_ozone"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_cemfa"]
 friction = 0.0
@@ -34,6 +37,51 @@ size = Vector2(1920, 20)
 
 [sub_resource type="Environment" id="Environment_8pgcf"]
 glow_normalized = true
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_bg"]
+shader = ExtResource("6_uibg1")
+shader_parameter/vignette_strength = 0.1
+
+[sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_dust"]
+blend_mode = 1
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_left"]
+bg_color = Color(0.026, 0.036, 0.060, 0.93)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_right"]
+bg_color = Color(0.030, 0.041, 0.068, 0.95)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_seal"]
+bg_color = Color(0.52, 0.16, 0.18, 0.95)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85, 0.6, 0.42, 0.55)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="Gradient" id="Gradient_dust"]
+offsets = PackedFloat32Array(0, 0.5, 1)
+colors = PackedColorArray(0.6, 0.78, 1, 0, 0.6, 0.78, 1, 0.6, 0.6, 0.78, 1, 0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_dust"]
+gradient = SubResource("Gradient_dust")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_dust"]
+particle_flag_disable_z = true
+emission_shape = 3
+emission_box_extents = Vector3(500, 510, 0)
+direction = Vector3(0, -1, 0)
+spread = 180.0
+initial_velocity_min = 2.0
+initial_velocity_max = 7.0
+gravity = Vector3(0, -1.2, 0)
+scale_min = 0.012
+scale_max = 0.032
+color_ramp = SubResource("GradientTexture1D_dust")
 
 [node name="Main" type="Node2D" unique_id=75082609]
 oversampling_with_scale = 2
@@ -127,9 +175,10 @@ metadata/_edit_group_ = true
 
 [node name="机缘点" parent="StaticBody2D/地图" unique_id=926726085 instance=ExtResource("2_f5n3k")]
 unique_name_in_owner = true
-visible = false
-position = Vector2(960, 80)
-linear_velocity = Vector2(100, 100)
+position = Vector2(960, 540)
+collision_layer = 1
+collision_mask = 3
+linear_velocity = Vector2(0, 0)
 
 [node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=1947657096]
 layer = -1
@@ -141,8 +190,36 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 color = Color(0, 0, 0, 1)
+material = SubResource("ShaderMaterial_bg")
 
-[node name="Hud" type="Control" parent="CanvasLayer" unique_id=2112228422]
+[node name="HudLayer" type="CanvasLayer" parent="." unique_id=2011221337]
+layer = 1
+
+[node name="PanelLeft" type="Panel" parent="HudLayer" unique_id=2011221338]
+offset_right = 420.0
+offset_bottom = 1080.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_left")
+
+[node name="PanelRight" type="Panel" parent="HudLayer" unique_id=2011221339]
+offset_left = 1500.0
+offset_right = 1920.0
+offset_bottom = 1080.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_right")
+
+[node name="Dust" type="GPUParticles2D" parent="HudLayer" unique_id=2011221340]
+position = Vector2(960, 540)
+amount = 24
+lifetime = 12.0
+preprocess = 6.0
+texture = ExtResource("7_dust1")
+material = SubResource("CanvasItemMaterial_dust")
+process_material = SubResource("ParticleProcessMaterial_dust")
+modulate = Color(1, 1, 1, 0.28)
+emitting = true
+
+[node name="Hud" type="Control" parent="HudLayer" unique_id=2112228422]
 unique_name_in_owner = true
 layout_mode = 3
 anchors_preset = 15
@@ -151,7 +228,7 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="Label" type="Label" parent="CanvasLayer/Hud" unique_id=1081297936]
+[node name="Label" type="Label" parent="HudLayer/Hud" unique_id=1081297936]
 layout_mode = 1
 anchors_preset = 8
 anchor_left = 0.5
@@ -165,28 +242,267 @@ offset_bottom = 73.0
 grow_horizontal = 2
 grow_vertical = 2
 size_flags_horizontal = 0
-theme_override_colors/font_color = Color(1, 1, 1, 0.0980392)
-theme_override_font_sizes/font_size = 100
+theme_override_colors/font_color = Color(0.82, 0.74, 0.58, 0.03)
+theme_override_font_sizes/font_size = 112
 text = "神麤詭末
 "
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="年月" type="Label" parent="CanvasLayer/Hud" unique_id=1099344102]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -55.0
-offset_top = 40.0
-offset_right = 55.0
-offset_bottom = 92.0
-grow_horizontal = 2
-theme_override_font_sizes/font_size = 35
-text = "0年1月"
+[node name="HudTopLine" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221341]
+offset_left = 46.0
+offset_top = 170.0
+offset_right = 364.0
+offset_bottom = 171.0
+mouse_filter = 2
+color = Color(0.95, 0.78, 0.45, 0.22)
 
-[node name="日志" type="RichTextLabel" parent="CanvasLayer/Hud" unique_id=397628305]
+[node name="DateCaption" type="Label" parent="HudLayer/Hud" unique_id=2011221342]
+offset_left = 46.0
+offset_top = 177.0
+offset_right = 364.0
+offset_bottom = 197.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.68, 0.74, 0.84, 0.85)
+theme_override_font_sizes/font_size = 13
+text = "限时 2000 年"
+vertical_alignment = 1
+
+[node name="Title" type="Label" parent="HudLayer/Hud" unique_id=2011221343]
+offset_left = 44.0
+offset_top = 48.0
+offset_right = 304.0
+offset_bottom = 136.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.96, 0.92, 0.84, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.65)
+theme_override_constants/outline_size = 5
+theme_override_font_sizes/font_size = 64
+text = "球武道"
+vertical_alignment = 1
+
+[node name="Subtitle" type="Label" parent="HudLayer/Hud" unique_id=2011221344]
+offset_left = 46.0
+offset_top = 132.0
+offset_right = 286.0
+offset_bottom = 160.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.8, 0.73, 0.58, 0.8)
+theme_override_font_sizes/font_size = 18
+text = "— 以球载道 —"
+vertical_alignment = 1
+
+[node name="Seal" type="Panel" parent="HudLayer/Hud" unique_id=2011221345]
+offset_left = 318.0
+offset_top = 50.0
+offset_right = 380.0
+offset_bottom = 112.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_seal")
+
+[node name="SealText" type="Label" parent="HudLayer/Hud/Seal" unique_id=2011221346]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.98, 0.94, 0.86, 0.95)
+theme_override_font_sizes/font_size = 38
+text = "武"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="年月" type="Label" parent="HudLayer/Hud" unique_id=1099344102]
+unique_name_in_owner = true
+offset_left = 44.0
+offset_top = 196.0
+offset_right = 380.0
+offset_bottom = 250.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.96, 0.93, 0.86, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.8)
+theme_override_constants/outline_size = 2
+theme_override_font_sizes/font_size = 44
+text = "0年1月"
+vertical_alignment = 1
+
+[node name="YearProgressTrack" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221347]
+offset_left = 46.0
+offset_top = 262.0
+offset_right = 364.0
+offset_bottom = 264.0
+mouse_filter = 2
+color = Color(1, 1, 1, 0.1)
+
+[node name="YearProgressFill" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221348]
+unique_name_in_owner = true
+offset_left = 46.0
+offset_top = 262.0
+offset_right = 364.0
+offset_bottom = 264.0
+mouse_filter = 2
+color = Color(0.95, 0.78, 0.45, 0.9)
+
+[node name="LowerDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221349]
+offset_left = 46.0
+offset_top = 290.0
+offset_right = 364.0
+offset_bottom = 291.0
+mouse_filter = 2
+color = Color(1, 1, 1, 0.08)
+
+[node name="FactionTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221350]
+offset_left = 46.0
+offset_top = 446.0
+offset_right = 286.0
+offset_bottom = 470.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.8, 0.85)
+theme_override_font_sizes/font_size = 17
+text = "四象阵营"
+vertical_alignment = 1
+
+[node name="FactionRed" type="Label" parent="HudLayer/Hud" unique_id=2011221351]
+offset_left = 46.0
+offset_top = 480.0
+offset_right = 306.0
+offset_bottom = 514.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.435295, 0.450981, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 26
+text = "● 红方"
+vertical_alignment = 1
+
+[node name="FactionYellow" type="Label" parent="HudLayer/Hud" unique_id=2011221352]
+offset_left = 46.0
+offset_top = 526.0
+offset_right = 306.0
+offset_bottom = 560.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(1, 0.847059, 0.490196, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 26
+text = "● 黄方"
+vertical_alignment = 1
+
+[node name="FactionBlue" type="Label" parent="HudLayer/Hud" unique_id=2011221353]
+offset_left = 46.0
+offset_top = 572.0
+offset_right = 306.0
+offset_bottom = 606.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.345098, 0.864706, 1, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 26
+text = "● 蓝方"
+vertical_alignment = 1
+
+[node name="FactionGreen" type="Label" parent="HudLayer/Hud" unique_id=2011221354]
+offset_left = 46.0
+offset_top = 618.0
+offset_right = 306.0
+offset_bottom = 652.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.392157, 0.952941, 0.537255, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 26
+text = "● 绿方"
+vertical_alignment = 1
+
+[node name="FactionDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221355]
+offset_left = 46.0
+offset_top = 666.0
+offset_right = 364.0
+offset_bottom = 667.0
+mouse_filter = 2
+color = Color(1, 1, 1, 0.08)
+
+[node name="公告" type="RichTextLabel" parent="HudLayer/Hud" unique_id=2011221356]
+unique_name_in_owner = true
+modulate = Color(1, 1, 1, 0)
+offset_left = 46.0
+offset_top = 274.0
+offset_right = 376.0
+offset_bottom = 274.0
+grow_horizontal = 2
+grow_vertical = 1
+mouse_filter = 2
+theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.95)
+theme_override_constants/outline_size = 6
+theme_override_font_sizes/normal_font_size = 18
+bbcode_enabled = true
+fit_content = true
+scroll_active = false
+
+[node name="ZoneTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221357]
+offset_left = 30.0
+offset_top = 712.0
+offset_right = 190.0
+offset_bottom = 736.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.62, 0.68, 0.8, 0.85)
+theme_override_font_sizes/font_size = 17
+text = "机缘发球区"
+vertical_alignment = 1
+
+[node name="ZoneStatus" type="Label" parent="HudLayer/Hud" unique_id=2011221358]
+offset_left = 190.0
+offset_top = 712.0
+offset_right = 390.0
+offset_bottom = 736.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.95, 0.88, 0.68, 0.92)
+theme_override_font_sizes/font_size = 15
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="OpportunityZone" type="Control" parent="HudLayer/Hud" unique_id=2011221359]
+layout_mode = 3
+anchors_preset = 0
+offset_left = 24.0
+offset_top = 740.0
+offset_right = 396.0
+offset_bottom = 1048.0
+mouse_filter = 2
+process_mode = 1
+script = ExtResource("8_ozone")
+size = Vector2(372, 308)
+
+[node name="Clip" type="Control" parent="HudLayer/Hud/OpportunityZone" unique_id=2011221360]
+layout_mode = 0
+offset_left = 6.0
+offset_top = 12.0
+offset_right = 366.0
+offset_bottom = 312.0
+mouse_filter = 2
+
+[node name="LogTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221364]
+offset_left = 1524.0
+offset_top = 522.0
+offset_right = 1744.0
+offset_bottom = 546.0
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.8, 0.74, 0.62, 0.85)
+theme_override_font_sizes/font_size = 17
+text = "江湖纪事"
+vertical_alignment = 1
+
+[node name="LogDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221365]
+offset_left = 1524.0
+offset_top = 525.0
+offset_right = 1896.0
+offset_bottom = 526.0
+mouse_filter = 2
+color = Color(1, 1, 1, 0.08)
+
+[node name="日志" type="RichTextLabel" parent="HudLayer/Hud" unique_id=397628305]
 unique_name_in_owner = true
 process_thread_group = 1
 process_thread_group_order = 0
@@ -198,14 +514,15 @@ anchor_left = 1.0
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -410.0
+offset_left = -396.0
 offset_top = -530.0
-offset_right = -30.0
+offset_right = -24.0
 offset_bottom = -30.0
 grow_horizontal = 0
 grow_vertical = 0
-theme_override_colors/default_color = Color(0.584314, 0.584314, 0.584314, 1)
-theme_override_font_sizes/normal_font_size = 15
+theme_override_colors/default_color = Color(0.78, 0.81, 0.86, 1)
+theme_override_font_sizes/normal_font_size = 16
+theme_override_constants/line_separation = 4
 bbcode_enabled = true
 scroll_active = false
 scroll_following = true
@@ -213,33 +530,33 @@ shortcut_keys_enabled = false
 threaded = true
 progress_bar_delay = -1
 
-[node name="HBoxContainer" type="HBoxContainer" parent="CanvasLayer/Hud" unique_id=354288961]
+[node name="HBoxContainer" type="HBoxContainer" parent="HudLayer/Hud" unique_id=354288961]
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -410.0
+offset_left = -396.0
 offset_top = 30.0
-offset_right = -30.0
+offset_right = -24.0
 offset_bottom = 500.0
 grow_horizontal = 0
 size_flags_horizontal = 3
 size_flags_vertical = 3
 
-[node name="境界榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=485534775]
+[node name="境界榜" type="VBoxContainer" parent="HudLayer/Hud/HBoxContainer" unique_id=485534775]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("3_rqxc0")
 
-[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1085004534]
+[node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=1085004534]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
 text = "境界榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1721568408]
+[node name="Label1" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=1721568408]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -247,7 +564,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=798600103]
+[node name="Label2" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=798600103]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -255,7 +572,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=304041207]
+[node name="Label3" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=304041207]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -263,7 +580,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=950725015]
+[node name="Label4" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=950725015]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -271,7 +588,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=737171546]
+[node name="Label5" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=737171546]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -279,7 +596,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=953367675]
+[node name="Label6" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=953367675]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -287,7 +604,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=61350626]
+[node name="Label7" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=61350626]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -295,7 +612,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=803464982]
+[node name="Label8" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=803464982]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -303,7 +620,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=469521721]
+[node name="Label9" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=469521721]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -311,7 +628,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/境界榜" unique_id=1255986583]
+[node name="Label10" type="Label" parent="HudLayer/Hud/HBoxContainer/境界榜" unique_id=1255986583]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -319,20 +636,20 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="杀戮榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=520060783]
+[node name="杀戮榜" type="VBoxContainer" parent="HudLayer/Hud/HBoxContainer" unique_id=520060783]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("4_yl8ev")
 
-[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=2002152864]
+[node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=2002152864]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
 text = "杀戮榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1318246411]
+[node name="Label1" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=1318246411]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -340,7 +657,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1644285006]
+[node name="Label2" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=1644285006]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -348,7 +665,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=24272593]
+[node name="Label3" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=24272593]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -356,7 +673,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=676610800]
+[node name="Label4" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=676610800]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -364,7 +681,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1286427007]
+[node name="Label5" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=1286427007]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -372,7 +689,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1446904029]
+[node name="Label6" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=1446904029]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -380,7 +697,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=473477542]
+[node name="Label7" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=473477542]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -388,7 +705,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=720401457]
+[node name="Label8" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=720401457]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -396,7 +713,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=1865521368]
+[node name="Label9" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=1865521368]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -404,7 +721,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/杀戮榜" unique_id=910450508]
+[node name="Label10" type="Label" parent="HudLayer/Hud/HBoxContainer/杀戮榜" unique_id=910450508]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -412,20 +729,20 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="资质榜" type="VBoxContainer" parent="CanvasLayer/Hud/HBoxContainer" unique_id=1807843285]
+[node name="资质榜" type="VBoxContainer" parent="HudLayer/Hud/HBoxContainer" unique_id=1807843285]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 script = ExtResource("5_lndp6")
 
-[node name="Label" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=220346417]
+[node name="Label" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=220346417]
 layout_mode = 2
 theme_override_font_sizes/font_size = 35
 text = "资质榜"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label1" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=171641423]
+[node name="Label1" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=171641423]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -433,7 +750,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label2" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=2140966616]
+[node name="Label2" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=2140966616]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -441,7 +758,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label3" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=72103106]
+[node name="Label3" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=72103106]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -449,7 +766,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label4" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1138307743]
+[node name="Label4" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1138307743]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -457,7 +774,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label5" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1386068769]
+[node name="Label5" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1386068769]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -465,7 +782,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label6" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1079642771]
+[node name="Label6" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1079642771]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -473,7 +790,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label7" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1179354639]
+[node name="Label7" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1179354639]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -481,7 +798,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label8" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1550214262]
+[node name="Label8" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1550214262]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -489,7 +806,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label9" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1902815518]
+[node name="Label9" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1902815518]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -497,7 +814,7 @@ label_settings = ExtResource("4_u81o2")
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Label10" type="Label" parent="CanvasLayer/Hud/HBoxContainer/资质榜" unique_id=1857375805]
+[node name="Label10" type="Label" parent="HudLayer/Hud/HBoxContainer/资质榜" unique_id=1857375805]
 layout_mode = 2
 size_flags_vertical = 3
 theme_override_font_sizes/font_size = 25
@@ -540,27 +857,6 @@ theme_override_constants/outline_size = 10
 theme_override_font_sizes/font_size = 50
 horizontal_alignment = 1
 vertical_alignment = 1
-
-[node name="公告" type="RichTextLabel" parent="CanvasLayer2" unique_id=1799977535]
-unique_name_in_owner = true
-modulate = Color(1, 1, 1, 0)
-anchors_preset = 6
-anchor_top = 1.0
-anchor_right = 0.0
-anchor_bottom = 1.0
-offset_left = 46.0
-offset_top = 0.0
-offset_right = 376.0
-offset_bottom = -86.0
-grow_horizontal = 2
-grow_vertical = 0
-theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
-theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.95)
-theme_override_constants/outline_size = 6
-theme_override_font_sizes/normal_font_size = 18
-bbcode_enabled = true
-fit_content = true
-scroll_active = false
 
 [node name="Timer" type="Timer" parent="." unique_id=560804348]
 wait_time = 0.05

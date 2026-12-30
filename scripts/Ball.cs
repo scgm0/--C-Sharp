@@ -39,7 +39,7 @@ public partial class Ball : RigidBody2D {
 	private const float TipFadeTime = 1.0f;
 	private const float TipCountTime = 0.35f;
 	private const float TipPushSpeed = 260f;
-	private const float TipStackStep = 28f;
+	private const float TipStackStep = 21f;
 	private const float TipGainBaseY = -76f;
 	private const float TipLossBaseY = 54f;
 	private const float TipBadgeGap = 4f;
@@ -296,6 +296,17 @@ public partial class Ball : RigidBody2D {
 
 	private void CreateGlow() {
 		if (_glow is not null) return;
+		_glow = Body?.GetNodeOrNull<MeshInstance2D>("Glow");
+		if (_glow is not null) {
+			// 场景中的 Glow 材质是每球独立 sub_resource；所有球必须共享同一个 ShaderMaterial，
+			// 才能让 TickTips 每帧更新的 fx_time（材质 uniform）对所有球生效。
+			// 否则只有一颗球材质时钟前进，其余球 fx_time 恒为 0，PlayGlowPulse 写入的
+			// hit_start（instance uniform，正值）会让 hit 恒为 1，光晕永久高亮。
+			_glowMaterial ??= _glow.Material as ShaderMaterial;
+			if (_glowMaterial is not null) _glow.Material = _glowMaterial;
+			_glow.Scale = Vector2.One * (1.0f + (int)境界 * 0.03f);
+			return;
+		}
 		_glowQuad ??= new QuadMesh {
 			Size = new Vector2(GlowQuadSize, GlowQuadSize),
 			FlipFaces = true
@@ -384,6 +395,9 @@ public partial class Ball : RigidBody2D {
 	}
 
 	private void UpdateBadge() {
+		if (_badge is null) {
+			_badge = GetNodeOrNull<BallBadge>("SpecialBadge");
+		}
 		if (!开道者 && _leaderMask == 0) {
 			_badge?.SetState(false, 0);
 		} else {
@@ -673,19 +687,21 @@ public partial class Ball : RigidBody2D {
 		击杀数 = kills;
 		if (!IsCombatReady) return;
 		应用属性(设定.属性名.资质, Mathf.Snapped(aptitudeGain, 0.1));
+		应用属性(设定.属性名.伤害, 0.1);
 		if (!禁忌) {
 			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
 		} else {
-			// 禁忌之球杀敌回复生命（确定性回报）；回复溢出值同步增加生命上限，避免溢出浪费。
-			int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.2 + enemyRealmForReward * 8.0);
+			// 禁忌之球杀敌回复生命（确定性回报）；溢出仅以半数转化为生命上限，避免越杀越厚。
+			int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.08 + enemyRealmForReward * 3.0);
 			if (lifeGain > 0) {
 				int missingLife = Mathf.Max(生命上限 - 生命, 0);
 				int healed = Mathf.Min(lifeGain, missingLife);
 				if (healed > 0) 应用属性(设定.属性名.生命, healed);
 				int overflow = lifeGain - healed;
-				if (overflow > 0) {
-					应用属性(设定.属性名.生命上限, overflow);
-					应用属性(设定.属性名.生命, overflow);
+				int capGain = overflow / 2;
+				if (capGain > 0) {
+					应用属性(设定.属性名.生命上限, capGain);
+					应用属性(设定.属性名.生命, capGain);
 				}
 			}
 		}
@@ -794,6 +810,8 @@ public partial class Ball : RigidBody2D {
 				$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！",
 				AnnouncementKind.TabooDeath,
 				CreateAnnouncementSubject(AnnouncementRole.Victim));
+			// 禁忌陨落：机缘发球区投下一颗彩色百分比机缘球（在 OnDeath 物理回调内，由 GlData/Main 负责延迟入树）。
+			GlData.NotifyTabooDied(GlobalPosition);
 		} else {
 			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
 		}
@@ -842,7 +860,7 @@ public partial class Ball : RigidBody2D {
 		Vector2 pos = GlobalPosition;
 		var cc = GlData.Inherited.Instantiate<传承>();
 		cc.名字 = 名字;
-		cc.身份 = 设定.阵营.ContainsKey(身份) ? 身份 : 传承.RuinIdentity;
+		cc.身份 = 设定.阵营.ContainsKey(身份) ? 身份 : 设定.禁忌阵营;
 		int realm = (int)境界;
 		double factor = 1.0 + realm * 0.1;
 		cc.属性 = new() {

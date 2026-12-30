@@ -1,0 +1,58 @@
+[gd_scene format=3 uid="uid://c1y4qxv3k7m2f"]
+
+[ext_resource type="Script" uid="uid://6qmfl23fbboi" path="res://scripts/机缘.cs" id="1_jy1"]
+[ext_resource type="Shader" uid="uid://bdpu0pmlfkhpd" path="res://assets/circle.gdshader" id="2_cir"]
+[ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="3_tex"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_jy1"]
+radius = 26.0
+
+[sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_halo"]
+blend_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_ring"]
+size = Vector2(46, 46)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_ring"]
+shader = ExtResource("2_cir")
+shader_parameter/outer_radius = 0.72
+shader_parameter/inner_radius = 0.9
+shader_parameter/turn = 0.0
+shader_parameter/blur = 0.04
+shader_parameter/fill_ratio = 1.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_core"]
+size = Vector2(22, 22)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_core"]
+shader = ExtResource("2_cir")
+shader_parameter/outer_radius = 0.0
+shader_parameter/inner_radius = 0.62
+shader_parameter/turn = 0.0
+shader_parameter/blur = 0.18
+shader_parameter/fill_ratio = 1.0
+
+[node name="机缘" type="Area2D" unique_id=710281939]
+collision_layer = 0
+collision_mask = 1
+monitoring = true
+monitorable = false
+script = ExtResource("1_jy1")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("CircleShape2D_jy1")
+
+[node name="Halo" type="MeshInstance2D" parent="."]
+modulate = Color(1, 1, 1, 0.55)
+scale = Vector2(0.36, 0.36)
+texture = ExtResource("3_tex")
+material = SubResource("CanvasItemMaterial_halo")
+
+[node name="Ring" type="MeshInstance2D" parent="."]
+modulate = Color(1, 1, 1, 0.92)
+material = SubResource("ShaderMaterial_ring")
+mesh = SubResource("QuadMesh_ring")
+
+[node name="Core" type="MeshInstance2D" parent="."]
+material = SubResource("ShaderMaterial_core")
+mesh = SubResource("QuadMesh_core")

@@ -48,8 +48,26 @@ public partial class Main : Node2D {
 	private bool _spawnPointsDimmed;
 	private bool _ending;
 	private AnimationPlayer[] _spawnAnims = [];
+	private AnimationPlayer _opportunityAnim;
+	private OpportunityZone _opportunityZone;
+	private Label _zoneStatusLabel;
 	private ColorRect _yearProgressFill;
 	private const float YearProgressWidth = 318f;
+	private const float IntroSeconds = 4.5f;
+	private const float IntroFadeSeconds = 0.5f;
+	private static readonly string[] GuideLines = [
+		"圆环 · 修为   标签 · 年龄与生命",
+		"金印·开道者  金冠/双剑/玉璧·榜首",
+		"同道相逢，强者夺其修为",
+		"同境切磋，异境指导，受教者每年一次",
+		"寿尽身死，可留传承",
+		"每逢五载，新武者出世",
+		"禁地覆灭，机缘发球区投球定机缘",
+		"禁地圆满化形，禁忌降世与万色为敌"
+	];
+	private static readonly string[] FourFactions = ["红", "黄", "蓝", "绿"];
+
+	public static Main Instance { get; private set; }
 
 	[Export] public int 限时 = 100;
 
@@ -68,6 +86,10 @@ public partial class Main : Node2D {
 	public int 月 = 1;
 	public int 年;
 
+	public override void _EnterTree() {
+		Instance = this;
+	}
+
 	public override void _Ready() {
 		_sceneTree = GetTree();
 		_sceneTree.Paused = false;
@@ -77,6 +99,8 @@ public partial class Main : Node2D {
 		月 = 1;
 		GlData.Instance.Log += OnSingletonsOnLog;
 		GlData.Instance.Announcement += OnAnnouncement;
+		GlData.RuinCollapsed += OnRuinCollapsed;
+		GlData.TabooDied += OnTabooDied;
 
 		年月 = GetNode<Label>("%年月");
 		日志 = GetNode<RichTextLabel>("%日志");
@@ -117,6 +141,8 @@ public partial class Main : Node2D {
 			蓝出生点.GetNode<AnimationPlayer>("AnimationPlayer"),
 			绿出生点.GetNode<AnimationPlayer>("AnimationPlayer")
 		];
+		_opportunityAnim = _opportunityPoint.GetNodeOrNull<AnimationPlayer>("AnimationPlayer");
+		_opportunityPoint.Visible = true;
 
 		ApplyVisualStyle();
 		VisualFx.Init(this);
@@ -128,10 +154,10 @@ public partial class Main : Node2D {
 		SetupFocusCamera();
 		公告.Modulate = new Color(1f, 1f, 1f, 0f);
 
-		_introLabel.Text = $"限时 {限时} 年，修为最高者所在的阵营获胜";
+		ConfigureIntroLabel();
 		var tween = CreateTween();
-		tween.TweenInterval(2);
-		tween.TweenProperty(_introLabel, ModulateAPath, 0, 0.5);
+		tween.TweenInterval(IntroSeconds);
+		tween.TweenProperty(_introLabel, ModulateAPath, 0, IntroFadeSeconds);
 		tween.TweenCallback(Callable.From(StartGame));
 	}
 
@@ -141,6 +167,24 @@ public partial class Main : Node2D {
 		_announcementMarkers?.Clear();
 		GlData.Instance?.Log -= OnSingletonsOnLog;
 		GlData.Instance?.Announcement -= OnAnnouncement;
+		GlData.RuinCollapsed -= OnRuinCollapsed;
+		GlData.TabooDied -= OnTabooDied;
+		if (ReferenceEquals(Instance, this)) Instance = null;
+	}
+
+	/// <summary>开始说明阶段：显示限时规则与完整观战指南（原左侧观战指南文本移至此处）。</summary>
+	private void ConfigureIntroLabel() {
+		_introLabel.HorizontalAlignment = HorizontalAlignment.Center;
+		_introLabel.VerticalAlignment = VerticalAlignment.Center;
+		_introLabel.AddThemeFontSizeOverride(FontSizeProp, 30);
+		_introLabel.AddThemeConstantOverride("outline_size", 7);
+		_introLabel.AddThemeConstantOverride("line_spacing", 10);
+		var sb = new System.Text.StringBuilder(256);
+		sb.Append($"限时 {限时} 年\n修为最高者所在的阵营获胜");
+		for (int i = 0; i < GuideLines.Length; i++) {
+			sb.Append('\n').Append(GuideLines[i]);
+		}
+		_introLabel.Text = sb.ToString();
 	}
 
 	private void StartGame() {
@@ -154,6 +198,7 @@ public partial class Main : Node2D {
 		for (int i = 0; i < _spawnAnims.Length; i++) {
 			_spawnAnims[i].Play(BlinkName);
 		}
+		_opportunityAnim?.Play(BlinkName);
 
 		_timerNode.Start();
 		SpawnFour();
@@ -227,13 +272,18 @@ public partial class Main : Node2D {
 			ball.SetAnnouncementDim(hasAnnouncement && !isTarget);
 		}
 
-		// 传承/禁地与出生地也参与公告压暗；公告指向的禁地本身保持高亮。
+		// 传承/禁地与出生地也参与公告压暗；公告指向的传承/禁地本身保持高亮。
 		var children = 地图.GetChildren();
 		for (int i = 0; i < children.Count; i++) {
-			if (children[i] is not 传承 item) continue;
+			Node child = children[i];
+			if (child is not (传承 or 禁地)) {
+				// 机缘资源同样参与公告压暗（机缘不是公告目标，公告期间统一变暗）。
+				if (child is 机缘 opp) opp.SetAnnouncementDim(hasAnnouncement);
+				continue;
+			}
 			bool isTarget = false;
 			if (hasAnnouncement) {
-				ulong instanceId = item.GetInstanceId();
+				ulong instanceId = child.GetInstanceId();
 				for (int j = 0; j < subjects.Count; j++) {
 					var subject = subjects[j];
 					if (subject.IsBuilding && subject.InstanceId == instanceId) {
@@ -242,7 +292,9 @@ public partial class Main : Node2D {
 					}
 				}
 			}
-			item.SetAnnouncementDim(hasAnnouncement && !isTarget);
+			bool dim = hasAnnouncement && !isTarget;
+			if (child is 传承 inheritance) inheritance.SetAnnouncementDim(dim);
+			else if (child is 禁地 ruin) ruin.SetAnnouncementDim(dim);
 		}
 		SetSpawnPointsDim(hasAnnouncement);
 	}
@@ -508,6 +560,7 @@ public partial class Main : Node2D {
 		for (int i = 0; i < _spawnAnims.Length; i++) {
 			_spawnAnims[i].Stop();
 		}
+		_opportunityAnim?.Stop();
 
 		Ball one = PrepareEnd();
 		if (one is null) return;
@@ -608,6 +661,94 @@ public partial class Main : Node2D {
 		return new Vector2((float)GD.RandRange(-10.0, 10.0), (float)GD.RandRange(-10.0, 10.0)).Normalized() * 45;
 	}
 
+	/// <summary>禁地覆灭事件回调：机缘发球区投下一颗普通白色机缘球（延迟执行，避免在物理回调内改动节点树）。</summary>
+	private void OnRuinCollapsed(GlData.RuinLegacySnapshot legacy) {
+		Callable.From(() => QueueOpportunityBall(legacy, false)).CallDeferred();
+	}
+
+	/// <summary>禁忌之球陨落回调：机缘发球区投下一颗彩色百分比机缘球（方案2）。</summary>
+	private void OnTabooDied(Vector2 position) {
+		Callable.From(() => { QueueOpportunityBall(default, true); }).CallDeferred();
+	}
+
+	private void QueueOpportunityBall(GlData.RuinLegacySnapshot legacy, bool isPercent) {
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || _ending) return;
+		if (isPercent) {
+			_opportunityZone?.QueueTabooBall();
+		} else {
+			_opportunityZone?.QueueRuinBall(legacy);
+		}
+	}
+
+	/// <summary>机缘出生点当前世界坐标（初始在地图中心，可被场上小球碰撞移动）。</summary>
+	public static Vector2 GetOpportunityPointPosition() {
+		var main = Instance;
+		if (main is not null && GodotObject.IsInstanceValid(main) && main._opportunityPoint is not null && GodotObject.IsInstanceValid(main._opportunityPoint)) {
+			return main._opportunityPoint.GlobalPosition;
+		}
+		return ArenaCenter;
+	}
+
+	/// <summary>供机缘发球区计算小球自带属性用的战场基准值（活跃四色球的均值与当前年份）。</summary>
+	public static void GetOpportunityBaseline(out double avgCap, out double avgApt, out double avgDamage, out double currentYear) {
+		avgCap = 0.0;
+		avgApt = 0.0;
+		avgDamage = 0.0;
+		currentYear = 0.0;
+		var main = Instance;
+		if (main is not null && GodotObject.IsInstanceValid(main)) currentYear = main.年;
+		var balls = GlData.活跃武者;
+		int count = 0;
+		for (int i = 0; i < balls.Count; i++) {
+			var ball = balls[i];
+			if (ball is null || ball.已死 || ball.禁忌) continue;
+			avgCap += ball.修为上限;
+			avgApt += ball.资质;
+			avgDamage += ball.伤害;
+			count++;
+		}
+		if (count > 0) {
+			avgCap /= count;
+			avgApt /= count;
+			avgDamage /= count;
+		} else {
+			avgCap = 120.0;
+			avgApt = 0.1;
+			avgDamage = 1.0;
+		}
+	}
+
+	/// <summary>由机缘发球区在出生格落格后调用：在机缘出生点当前位置生成一份机缘（普通白色机缘按累计绝对值，百分比机缘按百分比）。</summary>
+	public static void SpawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 伤害, bool isPercent = false) {
+		var main = Instance;
+		if (main is null || !GodotObject.IsInstanceValid(main) || !main.IsInsideTree() || main._ending) return;
+		main.spawnOpportunityResource(worldPos, 灵机, 慧根, 续命, 凝脉, 伤害, isPercent);
+	}
+
+	private void spawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 伤害, bool isPercent) {
+		var node = GlData.Opportunity.Instantiate<机缘>();
+		node.Setup(灵机, 慧根, 续命, 凝脉, 伤害, isPercent);
+		node.GlobalPosition = worldPos;
+		地图.AddChild(node);
+		node.ResetPhysicsInterpolation();
+		_opportunityZone?.RecordOpportunity();
+		Color pickupColor = isPercent ? OpportunityZone.RainbowColor((float)(Time.GetTicksMsec() / 1000.0)) : Colors.White;
+		VisualFx.Pickup(worldPos, pickupColor);
+		var kinds = new List<string>(4);
+		if (灵机 > 0.0) kinds.Add("灵机");
+		if (慧根 > 0.0) kinds.Add("慧根");
+		if (续命 > 0.0) kinds.Add("续命");
+		if (凝脉 > 0.0) kinds.Add("凝脉");
+		if (kinds.Count == 0) kinds.Add("机缘");
+		string kindText = string.Join("·", kinds);
+		if (isPercent) {
+			string hex = pickupColor.ToHtml(false);
+			GlData.MainLog($"[color=#{hex}][font_size=21]【百分比机缘·{kindText}】[/font_size][/color]降于机缘出生点，待有缘武者拾取（按自身属性百分比提升）", false);
+		} else {
+			GlData.MainLog($"[color=#ffffff][font_size=21]【机缘·{kindText}】[/font_size][/color]降于机缘出生点，待有缘武者拾取", false);
+		}
+	}
+
 	public static Ball 出生(string 身份, Vector2 pos) {
 		Ball ball = GlData.Ball.Instantiate<Ball>();
 		string newName = GlData.GetGenerateRandomChineseCharacter();
@@ -624,54 +765,21 @@ public partial class Main : Node2D {
 
 	private void ApplyVisualStyle() {
 		var layer = GetNode<CanvasLayer>("CanvasLayer");
-		var hud = GetNode<Control>("CanvasLayer/Hud");
-		var hudLayer = new CanvasLayer {
-			Name = "HudLayer",
-			Layer = 1
-		};
-		AddChild(hudLayer);
-		layer.RemoveChild(hud);
-		hudLayer.AddChild(hud);
+		var hud = GetNode<Control>("HudLayer/Hud");
 		GetNode<CanvasLayer>("CanvasLayer2").Layer = 2;
-		var bg = layer.GetNode<ColorRect>("ColorRect");
-		var bgMaterial = new ShaderMaterial {
-			Shader = GD.Load<Shader>("res://assets/ui_background.gdshader")
-		};
-		bgMaterial.SetShaderParameter("vignette_strength", 0.10f);
-		bg.Material = bgMaterial;
+		_yearProgressFill = GetNodeOrNull<ColorRect>("%YearProgressFill");
+		if (_yearProgressFill is not null) {
+			_yearProgressFill.Size = new Vector2(YearProgressWidth * Mathf.Clamp(月 / 12f, 0f, 1f), 2f);
+		}
 
-		var watermark = hud.GetNode<Label>("Label");
-		watermark.AddThemeFontSizeOverride(FontSizeProp, 112);
-		watermark.AddThemeColorOverride(FontColorProp, new Color(0.82f, 0.74f, 0.58f, 0.03f));
-
-		年月.AnchorLeft = 0f;
-		年月.AnchorRight = 0f;
-		年月.OffsetLeft = 44f;
-		年月.OffsetRight = 380f;
-		年月.OffsetTop = 196f;
-		年月.OffsetBottom = 250f;
-		年月.HorizontalAlignment = HorizontalAlignment.Left;
-		年月.VerticalAlignment = VerticalAlignment.Center;
-		年月.AddThemeFontSizeOverride(FontSizeProp, 44);
-		年月.AddThemeColorOverride(FontColorProp, new Color(0.96f, 0.93f, 0.86f));
-		年月.AddThemeColorOverride("font_outline_color", new Color(0.02f, 0.03f, 0.05f, 0.8f));
-		年月.AddThemeConstantOverride("outline_size", 2);
-
-		var gold = new Color(0.95f, 0.78f, 0.45f);
-		// 左右 HUD 改为贴边平铺的侧栏：无圆角、无投影、无外框，与场地墙体自然相接。
-		hudLayer.AddChild(MakePanel(new Vector2(0, 0), new Vector2(420, 1080), new Color(0.026f, 0.036f, 0.060f, 0.93f), Colors.Transparent, 0));
-		hudLayer.AddChild(MakePanel(new Vector2(1500, 0), new Vector2(420, 1080), new Color(0.030f, 0.041f, 0.068f, 0.95f), Colors.Transparent, 0));
-		hudLayer.AddChild(MakeRect(new Vector2(1524, 525), new Vector2(372, 1), new Color(1f, 1f, 1f, 0.08f)));
-		hudLayer.AddChild(MakeRect(new Vector2(46, 262), new Vector2(YearProgressWidth, 2), new Color(1f, 1f, 1f, 0.10f)));
-		_yearProgressFill = MakeRect(new Vector2(46, 262), new Vector2(YearProgressWidth * (月 / 12f), 2), new Color(gold.R, gold.G, gold.B, 0.9f));
-		hudLayer.AddChild(_yearProgressFill);
-		layer.AddChild(CreateAmbientDust());
-		hudLayer.MoveChild(hud, hudLayer.GetChildCount() - 1);
-		var boards = hud.GetNode<HBoxContainer>("HBoxContainer");
-		boards.OffsetLeft = -396f;
-		boards.OffsetRight = -24f;
-		日志.OffsetLeft = -396f;
-		日志.OffsetRight = -24f;
+		// HUD 静态元素（侧栏、标题、阵营行、发球区容器、印章、尘埃、背景材质等）已写入 scenes/main.tscn；
+		// 此处仅保留动态文本/数值与需要按主题计算的少量运行时状态。
+		if (hud.GetNodeOrNull<Label>("DateCaption") is Label dateCaption) {
+			dateCaption.Text = $"限时 {限时} 年";
+		}
+		_zoneStatusLabel = hud.GetNodeOrNull<Label>("ZoneStatus");
+		_opportunityZone = hud.GetNodeOrNull<OpportunityZone>("OpportunityZone");
+		_opportunityZone?.BindLabels(_zoneStatusLabel);
 
 		var staticBody = GetNode<StaticBody2D>("StaticBody2D");
 		foreach (Node child in staticBody.GetChildren()) {
@@ -679,52 +787,6 @@ public partial class Main : Node2D {
 				wall.Modulate = new Color(0.16f, 0.21f, 0.32f, 1f);
 			}
 		}
-
-		var dateCaption = MakeLabel($"限时 {限时} 年", new Vector2(46, 177), new Vector2(318, 20), 13, new Color(0.68f, 0.74f, 0.84f, 0.85f));
-		hud.AddChild(dateCaption);
-
-		var title = MakeLabel("球武道", new Vector2(44, 48), new Vector2(260, 88), 64, new Color(0.96f, 0.92f, 0.84f));
-		title.AddThemeColorOverride("font_outline_color", new Color(0.02f, 0.03f, 0.05f, 0.65f));
-		title.AddThemeConstantOverride("outline_size", 5);
-		hud.AddChild(title);
-		hud.AddChild(MakeLabel("— 以球载道 —", new Vector2(46, 132), new Vector2(240, 28), 18, new Color(0.80f, 0.73f, 0.58f, 0.8f)));
-		hud.AddChild(MakeRect(new Vector2(46, 170), new Vector2(318, 1), new Color(gold.R, gold.G, gold.B, 0.22f)));
-		hud.AddChild(MakeRect(new Vector2(46, 290), new Vector2(318, 1), new Color(1f, 1f, 1f, 0.08f)));
-		hud.AddChild(MakeLabel("四象阵营", new Vector2(46, 306), new Vector2(240, 24), 17, new Color(0.62f, 0.68f, 0.80f, 0.85f)));
-
-		string[] factionNames = ["红", "黄", "蓝", "绿"];
-		for (int i = 0; i < factionNames.Length; i++) {
-			var color = 设定.阵营[factionNames[i]].Lightened(0.08f);
-			var row = MakeLabel($"● {factionNames[i]}方", new Vector2(46, 340 + i * 46), new Vector2(260, 34), 26, color);
-			row.AddThemeColorOverride("font_outline_color", new Color(0, 0, 0, 0.6f));
-			row.AddThemeConstantOverride("outline_size", 3);
-			hud.AddChild(row);
-		}
-
-		hud.AddChild(MakeRect(new Vector2(46, 532), new Vector2(318, 1), new Color(1f, 1f, 1f, 0.08f)));
-		hud.AddChild(MakeLabel("观战指南", new Vector2(46, 548), new Vector2(240, 24), 17, new Color(0.62f, 0.68f, 0.80f, 0.85f)));
-		string[] guideLines = ["圆环 · 修为   标签 · 年龄与生命", "金印·开道者  金冠/双剑/玉璧·榜首", "同道相逢，强者夺其修为", "同境切磋，异境指导，受教者每年一次", "寿尽身死，可留传承", "每逢五载，新武者出世", "禁地圆满化形，禁忌降世与万色为敌"];
-		for (int i = 0; i < guideLines.Length; i++) {
-			hud.AddChild(MakeLabel(guideLines[i], new Vector2(46, 584 + i * 32), new Vector2(330, 28), 17, new Color(0.76f, 0.79f, 0.85f, 0.9f)));
-		}
-
-		hud.AddChild(MakeLabel("神麤詭末 · 演武录", new Vector2(46, 1010), new Vector2(330, 24), 14, new Color(0.56f, 0.50f, 0.40f, 0.8f)));
-
-		var seal = MakePanel(new Vector2(318, 50), new Vector2(62, 62), new Color(0.52f, 0.16f, 0.18f, 0.95f), new Color(0.85f, 0.60f, 0.42f, 0.55f), 10);
-		hud.AddChild(seal);
-		var sealText = new Label {
-			Text = "武",
-			AnchorRight = 1f,
-			AnchorBottom = 1f,
-			HorizontalAlignment = HorizontalAlignment.Center,
-			VerticalAlignment = VerticalAlignment.Center,
-			MouseFilter = Control.MouseFilterEnum.Ignore
-		};
-		sealText.AddThemeFontSizeOverride(FontSizeProp, 38);
-		sealText.AddThemeColorOverride(FontColorProp, new Color(0.98f, 0.94f, 0.86f, 0.95f));
-		seal.AddChild(sealText);
-
-		hud.AddChild(MakeLabel("江湖纪事", new Vector2(1524, 522), new Vector2(220, 24), 17, new Color(0.80f, 0.74f, 0.62f, 0.85f)));
 		StyleBoards();
 		StyleLog();
 	}
@@ -777,52 +839,8 @@ public partial class Main : Node2D {
 		return label;
 	}
 
-	private static GpuParticles2D CreateAmbientDust() {
-		var gradient = new Gradient {
-			Offsets = new[] { 0f, 0.5f, 1f },
-			Colors = new[] {
-				new Color(0.60f, 0.78f, 1.0f, 0.0f),
-				new Color(0.75f, 0.88f, 1.0f, 0.6f),
-				new Color(0.60f, 0.78f, 1.0f, 0.0f)
-			}
-		};
-		var material = new ParticleProcessMaterial {
-			ParticleFlagDisableZ = true,
-			EmissionShape = ParticleProcessMaterial.EmissionShapeEnum.Box,
-			EmissionBoxExtents = new Vector3(500f, 510f, 0f),
-			Direction = new Vector3(0f, -1f, 0f),
-			Spread = 180f,
-			InitialVelocityMin = 2f,
-			InitialVelocityMax = 7f,
-			Gravity = new Vector3(0f, -1.2f, 0f),
-			ScaleMin = 0.012f,
-			ScaleMax = 0.032f,
-			ColorRamp = new GradientTexture1D { Gradient = gradient }
-		};
-		return new GpuParticles2D {
-			Name = "AmbientDust",
-			Position = new Vector2(960f, 540f),
-			Amount = 24,
-			Lifetime = 12f,
-			Preprocess = 6f,
-			Texture = GD.Load<Texture2D>("res://assets/2d_circle_light.png"),
-			Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add },
-			ProcessMaterial = material,
-			Modulate = new Color(1f, 1f, 1f, 0.28f),
-			Emitting = true
-		};
-	}
-
 	private void StyleBoards() {
-		var settings = new LabelSettings {
-			Font = ThemeDB.FallbackFont,
-			FontSize = 22,
-			OutlineSize = 4,
-			OutlineColor = new Color(0, 0, 0, 0.85f),
-			ShadowSize = 2,
-			ShadowOffset = new Vector2(0, 2),
-			ShadowColor = new Color(0, 0, 0, 0.35f)
-		};
+		var settings = GD.Load<LabelSettings>("res://assets/榜单.tres");
 		foreach (var board in new Control[] { 境界榜, 杀戮榜, 资质榜 }) {
 			var title = board.GetNode<Label>("Label");
 			title.AddThemeFontSizeOverride(FontSizeProp, 31);

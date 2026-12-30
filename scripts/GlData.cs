@@ -83,6 +83,8 @@ public partial class GlData : Node {
 	private PackedScene _particles;
 	private PackedScene _tip;
 	private PackedScene _inherited;
+	private PackedScene _ruin;
+	private PackedScene _opportunity;
 
 	public static PackedScene Ball {
 		get => Instance._ball;
@@ -96,8 +98,16 @@ public partial class GlData : Node {
 		get => Instance._tip;
 	}
 
+	public static PackedScene Opportunity {
+		get => Instance._opportunity;
+	}
+
 	public static PackedScene Inherited {
 		get => Instance._inherited;
+	}
+
+	public static PackedScene Ruin {
+		get => Instance._ruin;
 	}
 
 	/// <summary>当前存活的武者，按出生顺序排列（用于高频遍历与榜单排序）。</summary>
@@ -107,6 +117,23 @@ public partial class GlData : Node {
 
 	/// <summary>当前对局年份（0=尚未过年；供同阵营切磋/指导的年度节流使用）。</summary>
 	public static int 当前年 { get; set; }
+
+	/// <summary>禁地覆灭时传给机缘发球区的遗泽快照：决定发球区小球（普通机缘球）的初始属性。</summary>
+	public readonly struct RuinLegacySnapshot {
+		public string Name { get; init; }
+		public int Growth { get; init; }
+		public double Aptitude { get; init; }
+		public double Cultivation { get; init; }
+		public double Life { get; init; }
+		public double Damage { get; init; }
+		public Color Color { get; init; }
+	}
+
+	/// <summary>禁地覆灭事件：闯入者存活并覆灭禁地时触发，携带覆灭前禁地的遗泽快照供机缘发球区生成初始属性。</summary>
+	public static event Action<RuinLegacySnapshot> RuinCollapsed;
+
+	/// <summary>禁忌之球陨落事件：禁忌球死亡时触发，供机缘发球区投下一颗彩色百分比机缘球。</summary>
+	public static event Action<Vector2> TabooDied;
 
 	public static GlData Instance { get; private set; }
 
@@ -121,6 +148,8 @@ public partial class GlData : Node {
 		_particles = GD.Load<PackedScene>("res://scenes/particles.tscn");
 		_tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
 		_inherited = GD.Load<PackedScene>("res://scenes/传承.tscn");
+		_ruin = GD.Load<PackedScene>("res://scenes/禁地.tscn");
+		_opportunity = GD.Load<PackedScene>("res://scenes/机缘.tscn");
 		if (OS.HasFeature("movie")) {
 			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
 		}
@@ -157,6 +186,18 @@ public partial class GlData : Node {
 		AnnouncementRegistry.Clear();
 		Main.SpecialTimePauseActive = false;
 		当前年 = 0;
+		RuinCollapsed = null;
+		TabooDied = null;
+	}
+
+	/// <summary>由传承在覆灭禁地时调用，把禁地遗泽快照交给机缘发球区决定小球初始属性。</summary>
+	public static void NotifyRuinCollapsed(RuinLegacySnapshot legacy) {
+		RuinCollapsed?.Invoke(legacy);
+	}
+
+	/// <summary>由禁忌之球在死亡时调用，通知机缘发球区投一颗彩色百分比机缘球。</summary>
+	public static void NotifyTabooDied(Vector2 position) {
+		TabooDied?.Invoke(position);
 	}
 
 	public static void RegisterBall(Ball ball) {

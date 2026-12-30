@@ -267,8 +267,8 @@ public partial class AnnouncementMarkerLayer : Node2D {
 
 /// <summary>单个公告对象标记：中性金色环+箭头+姓名牌；死亡/消失变为墓碑样式，禁地使用方框。</summary>
 public partial class AnnouncementMarker : Node2D {
-	private static readonly Color ActiveGold = new(1.0f, 0.87f, 0.52f);
-	private static readonly Color DeadGray = new(0.72f, 0.76f, 0.84f);
+	private static readonly Color ActiveGold = new(1.0f, 0.88f, 0.48f);
+	private static readonly Color DeadGray = new(0.86f, 0.90f, 0.97f);
 
 	private AnnouncementSubjectSnapshot _snapshot;
 	private Node2D _liveNode;
@@ -349,7 +349,8 @@ public partial class AnnouncementMarker : Node2D {
 
 	private void UpdateLabel() {
 		if (_snapshot is null || _label is null) return;
-		string text = _snapshot.IsBuilding ? $"禁地 · {_snapshot.Name}" : $"{_snapshot.Name} · {_snapshot.RealmName}";
+		string buildingTag = _snapshot.IsBuilding && _snapshot.RealmName == "传承" ? "传承" : "禁地";
+		string text = _snapshot.IsBuilding ? $"{buildingTag} · {_snapshot.Name}" : $"{_snapshot.Name} · {_snapshot.RealmName}";
 		if (!_alive) {
 			text += _snapshot.IsBuilding ? " · 已消失" : " · 已陨落";
 		}
@@ -376,40 +377,66 @@ public partial class AnnouncementMarker : Node2D {
 	public override void _Draw() {
 		if (_snapshot is null) return;
 		float pulse = 0.5f + 0.5f * Mathf.Sin(_time * 5.0f);
-		Color color = _alive
-			? new Color(ActiveGold.R, ActiveGold.G, ActiveGold.B, 0.82f + 0.18f * pulse)
-			: new Color(DeadGray.R, DeadGray.G, DeadGray.B, 0.48f + 0.12f * pulse);
+		Color glowColor = _alive
+			? new Color(ActiveGold.R, ActiveGold.G, ActiveGold.B, 0.84f + 0.16f * pulse)
+			: new Color(DeadGray.R, DeadGray.G, DeadGray.B, 0.70f + 0.22f * pulse);
+		Color boldColor = _alive
+			? new Color(1.0f, 0.95f, 0.72f, 0.96f)
+			: new Color(0.97f, 0.98f, 1.0f, 0.94f);
 
+		// 亮框的统一画法：先铺一层半透明同色光晕（宽描边），再叠清晰粗主线与高光细线，亮度明显高于旧版。
 		if (_snapshot.IsBuilding) {
-			float r = 43f + pulse * 2f;
-			float len = 12f;
-			DrawLine(new Vector2(-r, -r), new Vector2(-r + len, -r), color, 3f, true);
-			DrawLine(new Vector2(-r, -r), new Vector2(-r, -r + len), color, 3f, true);
-			DrawLine(new Vector2(r, -r), new Vector2(r - len, -r), color, 3f, true);
-			DrawLine(new Vector2(r, -r), new Vector2(r, -r + len), color, 3f, true);
-			DrawLine(new Vector2(-r, r), new Vector2(-r + len, r), color, 3f, true);
-			DrawLine(new Vector2(-r, r), new Vector2(-r, r - len), color, 3f, true);
-			DrawLine(new Vector2(r, r), new Vector2(r - len, r), color, 3f, true);
-			DrawLine(new Vector2(r, r), new Vector2(r, r - len), color, 3f, true);
+			float r = 43f + pulse * 2.5f;
+			float len = 13f;
+			var corners = new[] {
+				(new Vector2(-r, -r), new Vector2(1f, 0f), new Vector2(0f, 1f)),
+				(new Vector2(r, -r), new Vector2(-1f, 0f), new Vector2(0f, 1f)),
+				(new Vector2(-r, r), new Vector2(1f, 0f), new Vector2(0f, -1f)),
+				(new Vector2(r, r), new Vector2(-1f, 0f), new Vector2(0f, -1f))
+			};
+			for (int i = 0; i < corners.Length; i++) {
+				var corner = corners[i];
+				Vector2 a = corner.Item1;
+				Vector2 hEnd = a + corner.Item2 * len;
+				Vector2 vEnd = a + corner.Item3 * len;
+				DrawLine(a, hEnd, new Color(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.42f), 10f, true);
+				DrawLine(a, vEnd, new Color(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.42f), 10f, true);
+				DrawLine(a, hEnd, boldColor, 4.6f, true);
+				DrawLine(a, vEnd, boldColor, 4.6f, true);
+			}
 			if (!_alive) {
-				DrawLine(new Vector2(-13f, -13f), new Vector2(13f, 13f), color, 3f, true);
-				DrawLine(new Vector2(-13f, 13f), new Vector2(13f, -13f), color, 3f, true);
+				Color xGlow = new(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.42f);
+				DrawLine(new Vector2(-14f, -14f), new Vector2(14f, 14f), xGlow, 10f, true);
+				DrawLine(new Vector2(-14f, 14f), new Vector2(14f, -14f), xGlow, 10f, true);
+				DrawLine(new Vector2(-14f, -14f), new Vector2(14f, 14f), boldColor, 4.6f, true);
+				DrawLine(new Vector2(-14f, 14f), new Vector2(14f, -14f), boldColor, 4.6f, true);
 			}
 			return;
 		}
 
-		float radius = 32f + pulse * 2f;
-		DrawArc(Vector2.Zero, radius, 0f, Mathf.Tau, 48, color, 3f, true);
-		DrawArc(Vector2.Zero, radius - 6f, 0f, Mathf.Tau, 40, new Color(color.R, color.G, color.B, color.A * 0.35f), 1.5f, true);
+		float radius = 33f + pulse * 2.5f;
+		Color halo = new(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.38f);
+		DrawArc(Vector2.Zero, radius, 0f, Mathf.Tau, 56, halo, 10f, true);
+		DrawArc(Vector2.Zero, radius, 0f, Mathf.Tau, 56, boldColor, 4.6f, true);
+		DrawArc(Vector2.Zero, radius - 7f, 0f, Mathf.Tau, 44, new Color(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.60f), 2.6f, true);
 		var arrow = new[] {
-			new Vector2(0f, -49f),
-			new Vector2(-9f, -63f),
-			new Vector2(9f, -63f)
+			new Vector2(0f, -51f),
+			new Vector2(-11f, -67f),
+			new Vector2(11f, -67f)
 		};
-		DrawColoredPolygon(arrow, color);
+		DrawColoredPolygon(arrow, halo);
+		var arrowBold = new[] {
+			new Vector2(0f, -52f),
+			new Vector2(-8.5f, -65f),
+			new Vector2(8.5f, -65f)
+		};
+		DrawColoredPolygon(arrowBold, boldColor);
 		if (!_alive) {
-			DrawLine(new Vector2(-14f, -14f), new Vector2(14f, 14f), color, 3f, true);
-			DrawLine(new Vector2(-14f, 14f), new Vector2(14f, -14f), color, 3f, true);
+			Color xGlow = new(glowColor.R, glowColor.G, glowColor.B, glowColor.A * 0.42f);
+			DrawLine(new Vector2(-15f, -15f), new Vector2(15f, 15f), xGlow, 10f, true);
+			DrawLine(new Vector2(-15f, 15f), new Vector2(15f, -15f), xGlow, 10f, true);
+			DrawLine(new Vector2(-15f, -15f), new Vector2(15f, 15f), boldColor, 4.6f, true);
+			DrawLine(new Vector2(-15f, 15f), new Vector2(15f, -15f), boldColor, 4.6f, true);
 		}
 	}
 }

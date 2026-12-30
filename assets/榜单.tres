@@ -1,4 +1,9 @@
-[gd_resource type="LabelSettings" format=3 uid="uid://t6gs2dhkqdxe"]
+[gd_resource type="LabelSettings" load_steps=1 format=3 uid="uid://t6gs2dhkqdxe"]
 
 [resource]
-font_size = 21
+font_size = 22
+outline_size = 4
+outline_color = Color(0, 0, 0, 0.85)
+shadow_size = 2
+shadow_color = Color(0, 0, 0, 0.35)
+shadow_offset = Vector2(0, 2)
