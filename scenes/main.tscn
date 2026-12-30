@@ -35,33 +35,21 @@ size = Vector2(1920, 20)
 [sub_resource type="QuadMesh" id="QuadMesh_fps1m"]
 size = Vector2(1920, 20)
 
-[sub_resource type="Environment" id="Environment_8pgcf"]
-glow_normalized = true
-
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_bg"]
 shader = ExtResource("6_uibg1")
+shader_parameter/color_top = Color(0.022, 0.03, 0.052, 1)
+shader_parameter/color_bottom = Color(0.015, 0.02, 0.037, 1)
+shader_parameter/center_tint = Color(0.085, 0.115, 0.19, 1)
 shader_parameter/vignette_strength = 0.1
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_left"]
+bg_color = Color(0.026, 0.036, 0.06, 0.93)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_right"]
+bg_color = Color(0.03, 0.041, 0.068, 0.95)
 
 [sub_resource type="CanvasItemMaterial" id="CanvasItemMaterial_dust"]
 blend_mode = 1
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_left"]
-bg_color = Color(0.026, 0.036, 0.060, 0.93)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_right"]
-bg_color = Color(0.030, 0.041, 0.068, 0.95)
-
-[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_seal"]
-bg_color = Color(0.52, 0.16, 0.18, 0.95)
-border_width_left = 1
-border_width_top = 1
-border_width_right = 1
-border_width_bottom = 1
-border_color = Color(0.85, 0.6, 0.42, 0.55)
-corner_radius_top_left = 10
-corner_radius_top_right = 10
-corner_radius_bottom_right = 10
-corner_radius_bottom_left = 10
 
 [sub_resource type="Gradient" id="Gradient_dust"]
 offsets = PackedFloat32Array(0, 0.5, 1)
@@ -83,6 +71,21 @@ scale_min = 0.012
 scale_max = 0.032
 color_ramp = SubResource("GradientTexture1D_dust")
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_seal"]
+bg_color = Color(0.52, 0.16, 0.18, 0.95)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.85, 0.6, 0.42, 0.55)
+corner_radius_top_left = 10
+corner_radius_top_right = 10
+corner_radius_bottom_right = 10
+corner_radius_bottom_left = 10
+
+[sub_resource type="Environment" id="Environment_8pgcf"]
+glow_normalized = true
+
 [node name="Main" type="Node2D" unique_id=75082609]
 oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
@@ -90,9 +93,7 @@ script = ExtResource("1_e2hwx")
 
 [node name="FocusCamera" type="Camera2D" parent="." unique_id=1162072743]
 position = Vector2(960, 540)
-anchor_mode = 1
 process_callback = 0
-position_smoothing_enabled = false
 
 [node name="StaticBody2D" type="StaticBody2D" parent="." unique_id=839455521]
 collision_layer = 3
@@ -184,16 +185,15 @@ linear_velocity = Vector2(0, 0)
 layer = -1
 
 [node name="ColorRect" type="ColorRect" parent="CanvasLayer" unique_id=2068661297]
+material = SubResource("ShaderMaterial_bg")
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 color = Color(0, 0, 0, 1)
-material = SubResource("ShaderMaterial_bg")
 
 [node name="HudLayer" type="CanvasLayer" parent="." unique_id=2011221337]
-layer = 1
 
 [node name="PanelLeft" type="Panel" parent="HudLayer" unique_id=2011221338]
 offset_right = 420.0
@@ -209,15 +209,14 @@ mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_right")
 
 [node name="Dust" type="GPUParticles2D" parent="HudLayer" unique_id=2011221340]
+modulate = Color(1, 1, 1, 0.28)
+material = SubResource("CanvasItemMaterial_dust")
 position = Vector2(960, 540)
 amount = 24
+texture = ExtResource("7_dust1")
 lifetime = 12.0
 preprocess = 6.0
-texture = ExtResource("7_dust1")
-material = SubResource("CanvasItemMaterial_dust")
 process_material = SubResource("ParticleProcessMaterial_dust")
-modulate = Color(1, 1, 1, 0.28)
-emitting = true
 
 [node name="Hud" type="Control" parent="HudLayer" unique_id=2112228422]
 unique_name_in_owner = true
@@ -250,6 +249,7 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="HudTopLine" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221341]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 170.0
 offset_right = 364.0
@@ -258,22 +258,22 @@ mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.22)
 
 [node name="DateCaption" type="Label" parent="HudLayer/Hud" unique_id=2011221342]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 177.0
 offset_right = 364.0
 offset_bottom = 197.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.68, 0.74, 0.84, 0.85)
 theme_override_font_sizes/font_size = 13
 text = "限时 2000 年"
 vertical_alignment = 1
 
 [node name="Title" type="Label" parent="HudLayer/Hud" unique_id=2011221343]
+layout_mode = 0
 offset_left = 44.0
 offset_top = 48.0
 offset_right = 304.0
 offset_bottom = 136.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.96, 0.92, 0.84, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.65)
 theme_override_constants/outline_size = 5
@@ -282,17 +282,18 @@ text = "球武道"
 vertical_alignment = 1
 
 [node name="Subtitle" type="Label" parent="HudLayer/Hud" unique_id=2011221344]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 132.0
 offset_right = 286.0
 offset_bottom = 160.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.8, 0.73, 0.58, 0.8)
 theme_override_font_sizes/font_size = 18
 text = "— 以球载道 —"
 vertical_alignment = 1
 
 [node name="Seal" type="Panel" parent="HudLayer/Hud" unique_id=2011221345]
+layout_mode = 0
 offset_left = 318.0
 offset_top = 50.0
 offset_right = 380.0
@@ -301,12 +302,11 @@ mouse_filter = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_seal")
 
 [node name="SealText" type="Label" parent="HudLayer/Hud/Seal" unique_id=2011221346]
-anchors_preset = 15
+layout_mode = 0
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.98, 0.94, 0.86, 0.95)
 theme_override_font_sizes/font_size = 38
 text = "武"
@@ -315,11 +315,11 @@ vertical_alignment = 1
 
 [node name="年月" type="Label" parent="HudLayer/Hud" unique_id=1099344102]
 unique_name_in_owner = true
+layout_mode = 0
 offset_left = 44.0
 offset_top = 196.0
 offset_right = 380.0
 offset_bottom = 250.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.96, 0.93, 0.86, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.8)
 theme_override_constants/outline_size = 2
@@ -328,6 +328,7 @@ text = "0年1月"
 vertical_alignment = 1
 
 [node name="YearProgressTrack" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221347]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 262.0
 offset_right = 364.0
@@ -337,6 +338,7 @@ color = Color(1, 1, 1, 0.1)
 
 [node name="YearProgressFill" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221348]
 unique_name_in_owner = true
+layout_mode = 0
 offset_left = 46.0
 offset_top = 262.0
 offset_right = 364.0
@@ -345,6 +347,7 @@ mouse_filter = 2
 color = Color(0.95, 0.78, 0.45, 0.9)
 
 [node name="LowerDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221349]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 290.0
 offset_right = 364.0
@@ -353,22 +356,22 @@ mouse_filter = 2
 color = Color(1, 1, 1, 0.08)
 
 [node name="FactionTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221350]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 446.0
 offset_right = 286.0
 offset_bottom = 470.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.62, 0.68, 0.8, 0.85)
 theme_override_font_sizes/font_size = 17
 text = "四象阵营"
 vertical_alignment = 1
 
 [node name="FactionRed" type="Label" parent="HudLayer/Hud" unique_id=2011221351]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 480.0
 offset_right = 306.0
 offset_bottom = 514.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(1, 0.435295, 0.450981, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
 theme_override_constants/outline_size = 3
@@ -377,11 +380,11 @@ text = "● 红方"
 vertical_alignment = 1
 
 [node name="FactionYellow" type="Label" parent="HudLayer/Hud" unique_id=2011221352]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 526.0
 offset_right = 306.0
 offset_bottom = 560.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(1, 0.847059, 0.490196, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
 theme_override_constants/outline_size = 3
@@ -390,11 +393,11 @@ text = "● 黄方"
 vertical_alignment = 1
 
 [node name="FactionBlue" type="Label" parent="HudLayer/Hud" unique_id=2011221353]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 572.0
 offset_right = 306.0
 offset_bottom = 606.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.345098, 0.864706, 1, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
 theme_override_constants/outline_size = 3
@@ -403,11 +406,11 @@ text = "● 蓝方"
 vertical_alignment = 1
 
 [node name="FactionGreen" type="Label" parent="HudLayer/Hud" unique_id=2011221354]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 618.0
 offset_right = 306.0
 offset_bottom = 652.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.392157, 0.952941, 0.537255, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 0.6)
 theme_override_constants/outline_size = 3
@@ -416,6 +419,7 @@ text = "● 绿方"
 vertical_alignment = 1
 
 [node name="FactionDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221355]
+layout_mode = 0
 offset_left = 46.0
 offset_top = 666.0
 offset_right = 364.0
@@ -426,12 +430,12 @@ color = Color(1, 1, 1, 0.08)
 [node name="公告" type="RichTextLabel" parent="HudLayer/Hud" unique_id=2011221356]
 unique_name_in_owner = true
 modulate = Color(1, 1, 1, 0)
+layout_mode = 0
 offset_left = 46.0
 offset_top = 274.0
 offset_right = 376.0
 offset_bottom = 274.0
 grow_horizontal = 2
-grow_vertical = 1
 mouse_filter = 2
 theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.95)
@@ -442,41 +446,39 @@ fit_content = true
 scroll_active = false
 
 [node name="ZoneTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221357]
+layout_mode = 0
 offset_left = 30.0
 offset_top = 712.0
 offset_right = 190.0
 offset_bottom = 736.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.62, 0.68, 0.8, 0.85)
 theme_override_font_sizes/font_size = 17
 text = "机缘发球区"
 vertical_alignment = 1
 
 [node name="ZoneStatus" type="Label" parent="HudLayer/Hud" unique_id=2011221358]
+layout_mode = 0
 offset_left = 190.0
 offset_top = 712.0
 offset_right = 390.0
 offset_bottom = 736.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.95, 0.88, 0.68, 0.92)
 theme_override_font_sizes/font_size = 15
 horizontal_alignment = 2
 vertical_alignment = 1
 
 [node name="OpportunityZone" type="Control" parent="HudLayer/Hud" unique_id=2011221359]
-layout_mode = 3
+process_mode = 1
 anchors_preset = 0
 offset_left = 24.0
 offset_top = 740.0
 offset_right = 396.0
 offset_bottom = 1048.0
 mouse_filter = 2
-process_mode = 1
 script = ExtResource("8_ozone")
-size = Vector2(372, 308)
 
 [node name="Clip" type="Control" parent="HudLayer/Hud/OpportunityZone" unique_id=2011221360]
-layout_mode = 0
+anchors_preset = 0
 offset_left = 6.0
 offset_top = 12.0
 offset_right = 366.0
@@ -485,11 +487,11 @@ mouse_filter = 2
 
 [node name="FpsLabel" type="Label" parent="HudLayer/Hud" unique_id=2011221361]
 unique_name_in_owner = true
+layout_mode = 0
 offset_left = 1776.0
 offset_top = 1040.0
 offset_right = 1886.0
 offset_bottom = 1064.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.75)
 theme_override_font_sizes/font_size = 15
 text = "FPS --"
@@ -497,17 +499,18 @@ horizontal_alignment = 2
 vertical_alignment = 1
 
 [node name="LogTitle" type="Label" parent="HudLayer/Hud" unique_id=2011221364]
+layout_mode = 0
 offset_left = 1524.0
 offset_top = 522.0
 offset_right = 1744.0
 offset_bottom = 546.0
-mouse_filter = 2
 theme_override_colors/font_color = Color(0.8, 0.74, 0.62, 0.85)
 theme_override_font_sizes/font_size = 17
 text = "江湖纪事"
 vertical_alignment = 1
 
 [node name="LogDivider" type="ColorRect" parent="HudLayer/Hud" unique_id=2011221365]
+layout_mode = 0
 offset_left = 1524.0
 offset_top = 525.0
 offset_right = 1896.0
@@ -534,8 +537,8 @@ offset_bottom = -30.0
 grow_horizontal = 0
 grow_vertical = 0
 theme_override_colors/default_color = Color(0.78, 0.81, 0.86, 1)
-theme_override_font_sizes/normal_font_size = 16
 theme_override_constants/line_separation = 4
+theme_override_font_sizes/normal_font_size = 16
 bbcode_enabled = true
 scroll_active = false
 scroll_following = true
