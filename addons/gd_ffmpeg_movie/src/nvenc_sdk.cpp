@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "nvEncodeAPI.h"
@@ -239,11 +240,22 @@ struct NvencSdkEncoder::Impl {
 		} else if (preset == "p7") {
 			preset_guid = NV_ENC_PRESET_P7_GUID;
 		}
+		NV_ENC_TUNING_INFO tuning_info = NV_ENC_TUNING_INFO_HIGH_QUALITY;
+		if (const char *t = std::getenv("GDFF_NV_TUNING")) {
+			std::string ts = t;
+			if (ts == "ll") {
+				tuning_info = NV_ENC_TUNING_INFO_LOW_LATENCY;
+			} else if (ts == "ull") {
+				tuning_info = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+			} else if (ts == "uhq") {
+				tuning_info = NV_ENC_TUNING_INFO_ULTRA_HIGH_QUALITY;
+			}
+		}
 		NV_ENC_PRESET_CONFIG preset_config{};
 		preset_config.version = NV_ENC_PRESET_CONFIG_VER;
 		preset_config.presetCfg.version = NV_ENC_CONFIG_VER;
 		st = api.nvEncGetEncodePresetConfigEx(session, codec_guid, preset_guid,
-				NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset_config);
+				tuning_info, &preset_config);
 		if (st != NV_ENC_SUCCESS) {
 			error = "nvEncGetEncodePresetConfigEx failed (" + std::to_string((int)st) + ")";
 			return false;
@@ -260,6 +272,19 @@ struct NvencSdkEncoder::Impl {
 		config.rcParams.aqStrength = 10;
 		// HEVC + Temporal AQ 在本机驱动会导致 nvEncEncodePicture 直接崩溃；H.264 正常。
 		config.rcParams.enableTemporalAQ = hevc ? 0 : 1;
+		// 实验用环境变量（用于参数对比矩阵；默认保持原行为）。
+		if (const char *v = std::getenv("GDFF_NV_AQ")) {
+			config.rcParams.enableAQ = std::atoi(v) ? 1 : 0;
+		}
+		if (const char *v = std::getenv("GDFF_NV_AQ_STRENGTH")) {
+			config.rcParams.aqStrength = static_cast<uint8_t>(std::max(0, std::min(15, std::atoi(v))));
+		}
+		if (const char *v = std::getenv("GDFF_NV_TEMPAQ")) {
+			config.rcParams.enableTemporalAQ = std::atoi(v) ? 1 : 0;
+		}
+		if (const char *v = std::getenv("GDFF_NV_MULTIPASS")) {
+			config.rcParams.multiPass = std::atoi(v) ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION : NV_ENC_MULTI_PASS_DISABLED;
+		}
 		config.rcParams.averageBitRate = 0;
 		config.rcParams.vbvBufferSize = 0;
 		const int q = std::max(0, std::min(51, quality));
@@ -326,7 +351,7 @@ struct NvencSdkEncoder::Impl {
 		init_params.enableEncodeAsync = 0;
 		init_params.enablePTD = 1;
 		init_params.encodeConfig = &config;
-		init_params.tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY;
+		init_params.tuningInfo = tuning_info;
 		st = api.nvEncInitializeEncoder(session, &init_params);
 		if (st != NV_ENC_SUCCESS) {
 			const char *msg = api.nvEncGetLastErrorString ? api.nvEncGetLastErrorString(session) : nullptr;
@@ -361,10 +386,10 @@ struct NvencSdkEncoder::Impl {
 		return true;
 	}
 
-	bool drain_one(std::vector<uint8_t> &out) {
+	bool drain_slot(int slot, std::vector<uint8_t> &out) {
 		NV_ENC_LOCK_BITSTREAM lock{};
 		lock.version = NV_ENC_LOCK_BITSTREAM_VER;
-		lock.outputBitstream = bitstream_buffers[next_index];
+		lock.outputBitstream = bitstream_buffers[slot];
 		lock.doNotWait = false;
 		NVENCSTATUS st = api.nvEncLockBitstream(session, &lock);
 		if (st != NV_ENC_SUCCESS) {
@@ -378,7 +403,12 @@ struct NvencSdkEncoder::Impl {
 		return st == NV_ENC_SUCCESS;
 	}
 
+	// 流水线：最多保持 2 帧在飞（submit 当前帧后取回上一帧），让 CPU 填充/提交与 GPU 编码重叠。
+	// 由于采用 4 个输入/输出缓冲槽位环形复用，in-flight 帧的槽位不会被覆盖。
+	int inflight_count = 0;
+	int inflight_oldest = 0;
 	bool encode_internal(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out) {
+		out.clear();
 		const size_t row_bytes = static_cast<size_t>(width) * (hevc ? 2 : 1);
 		const size_t expected = hevc ? static_cast<size_t>(width) * height * 3 : static_cast<size_t>(width) * height * 3 / 2;
 		if (bytes != expected) {
@@ -426,12 +456,22 @@ struct NvencSdkEncoder::Impl {
 		if (st != NV_ENC_SUCCESS && st != NV_ENC_ERR_NEED_MORE_INPUT) {
 			return false;
 		}
+		const int submitted_index = next_index;
+		next_index = (next_index + 1) % 4;
 		if (st == NV_ENC_SUCCESS) {
-			if (!drain_one(out)) {
-				return false;
+			if (inflight_count == 0) {
+				inflight_oldest = submitted_index;
+			}
+			inflight_count++;
+			// 保持 2 帧在飞：先取回最老的一帧，本帧在 GPU 上继续编码。
+			if (inflight_count >= 2) {
+				if (!drain_slot(inflight_oldest, out)) {
+					return false;
+				}
+				inflight_oldest = (inflight_oldest + 1) % 4;
+				inflight_count--;
 			}
 		}
-		next_index = (next_index + 1) % 4;
 		return true;
 	}
 };
@@ -482,6 +522,14 @@ bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
 	if (st != NV_ENC_SUCCESS && st != NV_ENC_ERR_NEED_MORE_INPUT) {
 		return false;
 	}
+	// 流水线延迟：按提交顺序取回仍在飞的帧（正常只剩最后一帧）。
+	while (impl_->inflight_count > 0) {
+		if (!impl_->drain_slot(impl_->inflight_oldest, out_packet)) {
+			return false;
+		}
+		impl_->inflight_oldest = (impl_->inflight_oldest + 1) % 4;
+		impl_->inflight_count--;
+	}
 	return true;
 }
 
@@ -502,6 +550,8 @@ void NvencSdkEncoder::Destroy() {
 	impl_->api_ready = false;
 	impl_->next_index = 0;
 	impl_->timestamp = 0;
+	impl_->inflight_count = 0;
+	impl_->inflight_oldest = 0;
 }
 
 bool NvencSdkEncoder::IsHevc() const {

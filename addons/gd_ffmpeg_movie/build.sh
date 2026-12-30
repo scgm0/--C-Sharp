@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 重新编译 GDExtension（需已编译好的 Godot 4.8 godot-cpp）：
+# 重新编译 GDExtension（需已编译好的 Godot 4.8 godot-cpp，以及系统 FFmpeg 开发库 libavformat/libavcodec/libavutil）：
 #   GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 # 首次准备 godot-cpp：
 #   cd "$GODOT_CPP_PATH" && scons platform=linux target=template_debug api_version=4.8 -j$(nproc)
@@ -15,6 +15,15 @@ trap 'rm -rf "$OBJDIR"' EXIT
 [ -f "$LIB" ] || { echo "缺少 $LIB；请先编译 godot-cpp（见本脚本顶部说明）" >&2; exit 1; }
 mkdir -p "$HERE/bin"
 
+# 系统 FFmpeg 库的编译/链接参数（libavformat/libavcodec/libavutil）。
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libavformat libavcodec libavutil; then
+  AV_CFLAGS="$(pkg-config --cflags libavformat libavcodec libavutil)"
+  AV_LIBS="$(pkg-config --libs libavformat libavcodec libavutil)"
+else
+  AV_CFLAGS=""
+  AV_LIBS="-lavformat -lavcodec -lavutil"
+fi
+
 COMMON_FLAGS=(
   -std=c++17 -O3 -fno-exceptions -fPIC -m64 -march=x86-64
   -ffunction-sections -fdata-sections -fvisibility=hidden
@@ -22,10 +31,13 @@ COMMON_FLAGS=(
   -I"$GODOT_CPP_PATH/include" -I"$GODOT_CPP_PATH/gen/include"
   -I"$HERE/thirdparty/ffnvcodec"
 )
-"$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/src/gd_ffmpeg_movie.cpp" -o "$OBJDIR/gd_ffmpeg_movie.o"
+
+# gd_ffmpeg_movie.cpp 直接调用 FFmpeg 库（libavformat/libavcodec/libavutil）做
+# NVENC SDK 码流的内嵌 MP4/MKV 封装与 AAC 音频编码。
+"$CXX" "${COMMON_FLAGS[@]}" $AV_CFLAGS -c "$HERE/src/gd_ffmpeg_movie.cpp" -o "$OBJDIR/gd_ffmpeg_movie.o"
 "$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/src/nvenc_sdk.cpp" -o "$OBJDIR/nvenc_sdk.o"
 
 "$CXX" -shared -m64 -march=x86-64 -Wl,--gc-sections \
   -static-libgcc -static-libstdc++ -Wl,--exclude-libs=libstdc++.a:libgcc.a:libgcc_eh.a \
-  "$OBJDIR/gd_ffmpeg_movie.o" "$OBJDIR/nvenc_sdk.o" "$LIB" -lpthread -ldl -o "$OUT"
+  "$OBJDIR/gd_ffmpeg_movie.o" "$OBJDIR/nvenc_sdk.o" "$LIB" $AV_LIBS -lpthread -ldl -o "$OUT"
 echo "已生成 $OUT"

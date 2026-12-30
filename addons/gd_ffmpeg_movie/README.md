@@ -1,6 +1,6 @@
 # GDFFmpegMovie
 
-Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输出为 MKV/MP4。默认 `auto` 优先使用直连 NVENC SDK 的 `hevc_nvenc` 输出 HEVC Main10（10-bit yuv420p10le），兼顾高画质、暗部平滑、高速录制与小体积；NVENC SDK 不可用时回退 Intel QSV 的 `hevc_qsv`，再回退 `libx264`。需要最大兼容性（老播放器、浏览器、Windows 默认解码器）可显式设置 `encoder="h264_nvenc"`。`h264_nvenc` 与 `hevc_nvenc` 现已改为 **直连 NVIDIA NVENC SDK**（参考 OBS `obs-nvenc` 思路自行实现，不走 FFmpeg 的 NVENC 封装），支持 p7 预设并避开 FFmpeg NVENC 的初始化死锁；其他编码器仍通过 FFmpeg 子进程完成。
+Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输出为 MKV/MP4。默认 `auto` 优先使用直连 NVENC SDK 的 `hevc_nvenc` 输出 HEVC Main10（10-bit yuv420p10le），兼顾高画质、暗部平滑、高速录制与小体积；NVENC SDK 不可用时回退 Intel QSV 的 `hevc_qsv`，再回退 `libx264`。需要最大兼容性（老播放器、浏览器、Windows 默认解码器）可显式设置 `encoder="h264_nvenc"`。`h264_nvenc` 与 `hevc_nvenc` 现已改为 **直连 NVIDIA NVENC SDK**（参考 OBS `obs-nvenc` 思路自行实现，不走 FFmpeg 的 NVENC 封装），支持 `p1`..`p7` 预设（默认 `p6`）并避开 FFmpeg NVENC 的初始化死锁；码流由扩展内嵌的 libavformat/libavcodec 直接封装为 MP4/MKV（不落临时文件、不依赖 FFmpeg 子进程）；其他编码器仍通过 FFmpeg 子进程完成。
 
 配合引擎异步读回补丁后，录制速度可超过实时；不装补丁也能用，但受基类同步读回和 CPU 缩放限制，约 19 fps（960×540）。
 
@@ -9,6 +9,7 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 - `gd_ffmpeg_movie.gdextension`：扩展描述
 - `src/gd_ffmpeg_movie.cpp`：插件主源码
 - `src/nvenc_sdk.h/.cpp`：直连 NVENC SDK 的 H.264/HEVC 硬件编码器
+- `src/yuv_simd.h`：RGB(A)8 → YUV420 转换（SSE2/AVX2 加速；SDK 模式直接输出 P010/NV12 半平面）
 - `thirdparty/ffnvcodec/`：NVIDIA 官方 MIT 许可头文件（`nvEncodeAPI.h` 13.1、`dynlink_cuda.h`）
 - `build.sh`：重编脚本
 - `bin/gdmoviewriter.linux.template_debug.x86_64.so`：预编译库
@@ -18,21 +19,21 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 
 - 在 SCENE 初始化阶段注册 `MovieWriter` 子类；`--write-movie` 输出 `.mkv`/`.mp4` 时由本扩展接管。
 - `_write_begin` 探测编码器与色度支持（FFmpeg 探测进程最多等待 3 秒，超时强杀并回退），调用 `MovieWriter.set_resize_frames(false)`（需补丁版引擎）。
-  - `h264_nvenc` / `hevc_nvenc`（SDK 模式，偶数尺寸且非 4:4:4）：视频帧由程序转换成 NV12 或 P010（10-bit），送入 `NvencSdkEncoder` 在写线程编码；Annex-B 码流与 48 kHz 立体声 PCM 先写入输出旁的临时文件 `<output>.gdf_tmp_<pid>.h264|hevc` / `.pcm`，录制结束（`_write_end`）再由 FFmpeg 以 `-c:v copy` + AAC 192k 封装为最终容器，随后自动删除临时文件。若进程崩溃可能残留 `.gdf_tmp_*` 文件，可手动清理。
+  - `h264_nvenc` / `hevc_nvenc`（SDK 模式，偶数尺寸且非 4:4:4）：主线程转换阶段用 SSE2/AVX2 直接输出半平面 P010（HEVC 10-bit）或 NV12（H.264 8-bit），通过 10 帧容量的预分配帧槽位池送给写线程（缓冲跨帧复用）；写线程调用 `NvencSdkEncoder` 编码，得到 Annex-B 码流后交给扩展内嵌的 **libavformat/libavcodec 封装器**（系统 FFmpeg 库 `libavformat`/`libavcodec`/`libavutil`，非子进程）：首个 AU 的 VPS/SPS/PPS 作为 `hvc1` extradata 写入 MP4/MKV 文件头，之后逐 AU 写视频包；音频由内嵌 AAC 编码器（192 kb/s，48 kHz 立体声）按 1024 样本帧编码后与视频交错写入。**不再写 `.gdf_tmp_*` 临时文件，也不在结束时二次封装/重读视频**（此前 SDK 码流走 FFmpeg 裸 HEVC 管道封装在本机有概率卡死，因此改为内嵌库封装）。
   - 其他编码器以及 `chroma="444"`、奇数尺寸等回退路径仍以固定输出尺寸启动 FFmpeg：
     - `pipe:0`：原始视频帧；偶数尺寸默认送 `yuv420p`（`chroma="444"` 时送 `yuv444p`；HEVC 10-bit 路径直接送 `yuv420p10le`），奇数尺寸/不支持 YUV 时送 `rgb24`。
     - `pipe:3`：48 kHz 立体声 `s16le` 音频，每帧一块（由引擎 dummy 音频驱动混音）。
-- `_write_frame` 接受任意视口尺寸并归一化到电影尺寸：同尺寸直接拷贝/转 YUV；2 倍尺寸走 2×2 均值缩小；其他尺寸居中裁剪后双线性缩放。结果与音频一起入队（最多 8 帧），由写线程异步送入管道；主线程不因编码/写盘阻塞，也不因视口尺寸变化丢帧。
+- `_write_frame` 接受任意视口尺寸并归一化到电影尺寸：同尺寸直接拷贝/转 YUV；2 倍尺寸走 2×2 均值缩小；其他尺寸居中裁剪后双线性缩放。源像素通过 `PackedByteArray::ptr()` 零拷贝读取（不再复制 8.29 MB/帧），转换输出写入预分配槽位池中的帧槽位；主线程最多等队列空出（队列上限 8 帧），写线程编码/封装与主线程转换并行，不因视口尺寸变化丢帧。
 - 编码：
   - `auto`（默认）：SDK 可用时等价于 `hevc_nvenc`（直连 NVENC SDK，HEVC Main10）；SDK 不可用时等价于 `hevc_qsv`；再不可用回退 `libx264`。
   - `hevc_qsv`（显式或 auto 回退）：`-preset veryfast -global_quality <q> -maxrate -bufsize`，输出 `p010le` 的 HEVC Main 10（容器内 `yuv420p10le`，mp4 加 `hvc1`）；FFmpeg 自动把输入 `yuv420p10le` 转为 QSV 所需硬件帧。
-  - `hevc_nvenc`：**NVENC SDK 直连**（`mode=nvenc_sdk`）：`p7` 预设、VBR target quality、spatial AQ 10、Main10 10-bit NV12→P010；Temporal AQ 关闭（本机驱动下 HEVC 开 Temporal AQ 会崩溃）；无 B 帧、无 lookahead，立即输出，输出 `yuv420p10le`（mp4 加 `hvc1`）。
-  - `h264_nvenc`：**NVENC SDK 直连**（`mode=nvenc_sdk`）：`p7` 预设、VBR target quality、spatial AQ 10 + temporal AQ 1，无 B 帧/lookahead，输出 `NV12`（H.264 High / yuv420p）；默认峰值码率 2.6 Mb/s。仅 `chroma="444"` 或奇数尺寸回退 FFmpeg h264_nvenc（High 4:4:4 Predictive）。
+  - `hevc_nvenc`：**NVENC SDK 直连**（`mode=nvenc_sdk`）：支持 `gd_movie_writer/preset`（默认 `p6`）、VBR target quality、spatial AQ 10、Main10 10-bit P010；Temporal AQ 关闭（本机驱动下 HEVC 开 Temporal AQ 会崩溃）；无 B 帧、无 lookahead，立即输出，输出 `yuv420p10le`（mp4 加 `hvc1`）。
+  - `h264_nvenc`：**NVENC SDK 直连**（`mode=nvenc_sdk`）：支持 `gd_movie_writer/preset`（默认 `p6`）、VBR target quality、spatial AQ 10 + temporal AQ 1，无 B 帧/lookahead，输出 `NV12`（H.264 High / yuv420p）；峰值码率默认 8 Mb/s（见 `max_bitrate_kbps`）。仅 `chroma="444"` 或奇数尺寸回退 FFmpeg h264_nvenc（High 4:4:4 Predictive）。
   - `libx264`：`veryfast + CRF`；`libx265`：`fast + CRF`。
   - 硬件编码统一限制 `maxrate = max_bitrate_kbps kbps`、`bufsize = 2×max_bitrate_kbps`（默认 8 Mb/s），避免复杂场景码流暴涨；SDK 的 `maxrate` 直接作为 VBR 的峰值码率上限；`libx264`/`libx265` 使用 CRF 控制体积。编码前在视频管道中由程序完成 RGB→BT.709 有限范围 YUV 转换：HEVC 10-bit 路径直接在转换阶段输出 `yuv420p10le`（保留小数精度，避免先在 8-bit 有限范围量化再放大导致暗部渐变条带）。
 - 色彩：帧由扩展按 BT.709 有限范围（16..235 / 16..240）直接转换，再通过 `setparams` 把 BT.709 primaries/transfer/matrix/range 写入帧，容器与码流元数据完整；RGB 回退路径使用 `scale`（accurate_rnd/full_chroma_int）后接 `setparams`。
 - 音频 AAC 192 kb/s；恒定帧率。
-- `_write_end` 关闭管道、等待写线程与编码器退出并输出统计，包含封装/临时文件清理；SDK 模式日志会增加 `mux=... ms` 与 `(mux at end)` 标记。进程被强杀时管道关闭，FFmpeg 仍会收尾，MKV 最安全。
+- `_write_end` 等待写线程收尾（NVENC EOS、封装器写尾部索引）、关闭管道并输出统计；SDK 模式日志为 `(libavformat mux)`，`mux=` 统计内嵌封装器 Open+Finish 的耗时（通常几十毫秒内）；非 SDK 模式仍由 FFmpeg 子进程完成封装。
 
 ## 项目设置
 
@@ -40,6 +41,7 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 | --- | --- | --- |
 | `gd_movie_writer/encoder` | `auto` | `auto` / `hevc_nvenc` / `hevc_qsv` / `h264_nvenc` / `libx264` / `libx265`；`auto` 默认优先直连 SDK 的 `hevc_nvenc`（HEVC Main10），SDK 不可用时回退 `hevc_qsv`，再回退 `libx264`；`h264_nvenc`/`hevc_nvenc` 显式选择时使用 NVENC SDK 直连 |
 | `gd_movie_writer/max_bitrate_kbps` | `8000` | 峰值码率上限（kbps，bufsize 为 2 倍）；复杂画面达到上限，简单画面按质量码率自适应；SDK 模式直接限制 VBR 峰值。默认 8000（较此前 2600 画质显著提升），需要更小体积可下调到 3000–6000 |
+| `gd_movie_writer/preset` | `p6` | NVENC SDK 编码预设 `p1`..`p7`：p5 最快、p6 均衡、p7 画质最好但最慢；非法值告警后回退 `p6`。仅 SDK 模式（`hevc_nvenc`/`h264_nvenc`）生效 |
 | `gd_movie_writer/chroma` | `auto` | `auto`：默认使用 4:2:0；`420`：同 4:2:0；`444`：显式请求 4:4:4（软件解码开销大、部分播放器不支持；auto 编码器会优先 h264_nvenc） |
 | `gd_movie_writer/ffmpeg_path` | `ffmpeg` | FFmpeg 路径（PATH 或绝对路径） |
 | `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；1.0 → 16（高画质），默认 0.75 → 24 |
@@ -62,7 +64,7 @@ max_bitrate_kbps=8000
 
 ## 编译
 
-预编译库基于 Godot 4.8 API 的 godot-cpp（默认路径 `~/Godot4/godot-cpp-4.8`）。`build.sh` 同时编译 `src/gd_ffmpeg_movie.cpp` 与 `src/nvenc_sdk.cpp`，链接 `-ldl -lpthread`，头文件包含 vendored 的 `thirdparty/ffnvcodec/`。
+预编译库基于 Godot 4.8 API 的 godot-cpp（默认路径 `~/Godot4/godot-cpp-4.8`）。`build.sh` 同时编译 `src/gd_ffmpeg_movie.cpp` 与 `src/nvenc_sdk.cpp`，头文件包含 vendored 的 `thirdparty/ffnvcodec/`；因 SDK 模式内嵌 libavformat/libavcodec/libavutil 封装与 AAC 编码，编译需要系统 FFmpeg 开发库（Ubuntu：`libavformat-dev libavcodec-dev libavutil-dev`，`pkg-config --cflags/--libs libavformat libavcodec libavutil` 可用；否则回退 `-lavformat -lavcodec -lavutil`），最终链接 `$AV_LIBS -ldl -lpthread`。
 
 ```bash
 cd ~/Godot4/godot-cpp-4.8
@@ -88,16 +90,23 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
 
-- 默认 `auto`（本机为直连 SDK `hevc_nvenc`，HEVC Main 10，`q=16`，`maxrate=8000k`，`preset p7`）：900 帧（15 s）文件 **9.37 MB（4.99 Mb/s）**，录制 9.77 s（92.2 fps，153.6% 实时），主线程 5.17 ms/帧、写线程 9.94 ms/帧、结束封装 123.6 ms；输出 HEVC Main 10 / `yuv420p10le`（`hvc1`，BT.709 有限范围完整）+ AAC 48 kHz 立体声，900 帧 / 15.000 s，元数据完整；0 错误。此前默认 `q=18/maxrate=2600k` 为 4.20 MB（2.23 Mb/s），现为画质优先默认 8000k（可下调）；连续 60 帧测试稳定无卡死。
+- 默认 `auto`（本机为直连 SDK `hevc_nvenc`，HEVC Main 10，`q=16`，`maxrate=8000k`，`preset p6`，内嵌 libavformat 封装、P010 直出、槽位池复用）：
+  - 600 帧（10 s）：文件 3.48 MB（2.78 Mb/s），录制 7.13 s（84.1 fps，140.2% 实时），`main_copy=2.61 ms/帧`、`main_queue_wait=0.26 ms/帧`、`worker_pipe_write=6.60 ms/帧`、`mux=11.7 ms`；输出 HEVC Main 10 / `yuv420p10le`（`hvc1`，BT.709 有限范围完整，r/avg_frame_rate 60/1，600 帧 / 10.000 s）+ AAC 48 kHz 立体声 470 帧 / 10.005 s；0 错误。
+  - 900 帧（15 s）：文件 10.62 MB（5.67 Mb/s），录制 9.96 s（90.4 fps，150.7% 实时），`main_copy=2.49 ms/帧`、`main_queue_wait=0.23 ms/帧`、`worker_pipe_write=6.43 ms/帧`、`mux=9.3 ms`；对比旧实现同机同设置 900 帧：13.47 s（66.8 fps），`main_copy=5.26 ms/帧`、`worker_pipe_write=11.31 ms/帧`、`mux=724.6 ms`。
+  - 1800 帧（30 s）：文件 28.79 MB（7.67 Mb/s），录制 19.08 s（94.3 fps，157.2% 实时），`main_copy=2.38 ms/帧`、`main_queue_wait=0.07 ms/帧`、`worker_pipe_write=6.11 ms/帧`、`mux=2.1 ms`；对比旧实现同机 1800 帧：22.52 s（79.9 fps），`main_copy=4.52 ms/帧`、`worker_pipe_write=11.31 ms/帧`、`mux=323.2 ms`。字节体积与旧实现基本持平（同一场景/码率控制）。
+  - 1800 帧 preset 对比（同场景，p5/p6/p7 各一次）：p5 17.24 s（104.4 fps）28.64 MB；p6 17.05 s（105.6 fps）28.67 MB；p7 20.37 s（88.4 fps）28.51 MB。p5/p6 体积基本一致，p6 略快，p7 慢约 15–18%，默认取 `p6`。
+  - 连续多轮 600/900/1800 帧录制均正常完成（无卡死、无丢帧，输出帧数准确）。
+  - 此前旧默认（`p7`，临时文件 + 结束后 FFmpeg 二次封装）：900 帧（15 s）文件 9.37 MB（4.99 Mb/s），录制 9.77 s（92.2 fps），主线程 5.17 ms/帧、写线程 9.94 ms/帧、结束封装 123.6 ms；再此前 `q=18/maxrate=2600k` 为 4.20 MB（2.23 Mb/s）。
+  - 阶段实测（优化前，完整一局 74859 帧 799.1 s）：`main_copy=4.32 ms/帧`、`main_queue_wait=1.22 ms/帧`、`worker_pipe_write=10.06 ms/帧`、`mux=4761.9 ms`；分析表明主线程 RGB→YUV10 标量转换约 2.9 ms/帧 + 平面→半平面 1.08 ms/帧 + 每帧 6.2 MB 分配等是主要消耗。
 - 显式 `encoder="hevc_qsv"`（本机 Intel UHD 630，QSV 硬件编码，`q=18`，`preset veryfast`）：
   - 600 帧（10 s）：输出 HEVC Main 10 / `yuv420p10le`（`hvc1`，BT.709 有限范围完整）+ AAC 48 kHz 立体声；文件 3.0 MB（2.47 Mb/s）；录制耗时 9.80 s（61.2 fps，102.1% 实时）；主线程转换 10.9 ms/帧，写线程 10.1 ms/帧，队列峰值 7，0 错误。
   - 连续 5 次 60 帧启动+录制全部成功（无卡死）；60 帧从启动到退出约 4.6 s，插件内录制约 1.66 s（36 fps，含 QSV/启动开销）。
   - 10-bit 直接转换后暗部渐变条带明显改善（同一场景 8-bit 路径放大可见同心条带，10-bit 路径接近实时画面）；抽帧检查画面颜色/文字正常，无花屏。
   - `hevc_qsv` 速度低于 SDK NVENC（~60 fps vs ~105 fps），作为无 NVIDIA SDK 时的可靠回退。
-- H.264 兼容模式 `encoder="h264_nvenc"`（直连 NVENC SDK，p7 / VBR / spatial AQ 10 / temporal AQ 1）：在 `maxrate=2600k` 时 900 帧（15 s）文件 **3.19 MB（1.69 Mb/s）**，录制 7.34 s（122.7 fps，204.5% 实时），主线程 5.17 ms/帧、写线程 4.44 ms/帧、结束封装 122.5 ms（已计入录制耗时）；H.264 High / yuv420p / BT.709 元数据完整，`has_b_frames=0`。现默认 `maxrate=8000k`，体积会随场景明显增大、画质同步提高，可按需下调项目设置；不再经过 FFmpeg 的 NVENC 路径。连续 60 帧重复测试稳定、无卡死。
-  - `encoder="hevc_nvenc"`（直连 NVENC SDK，HEVC Main10 / yuv420p10le，p7 / VBR）900 帧：默认现为 `q=16 / maxrate=8000k`，文件 **9.37 MB（4.99 Mb/s）**，录制 9.77 s（92.2 fps）；此前 `q=18 / maxrate=2600k` 为 4.20 MB（2.23 Mb/s）；`maxrate=8000k / q=16` 的码流仍保持 900 帧 / 15.000 s 与完整元数据；连续 3 次 60 帧测试稳定无卡死。
+- H.264 兼容模式 `encoder="h264_nvenc"`（直连 NVENC SDK，默认 p6 / VBR / spatial AQ 10 / temporal AQ 1）：在 `maxrate=2600k` 时 900 帧（15 s）文件 **3.19 MB（1.69 Mb/s）**，录制 7.34 s（122.7 fps，204.5% 实时），主线程 5.17 ms/帧、写线程 4.44 ms/帧、结束封装 122.5 ms（已计入录制耗时）；H.264 High / yuv420p / BT.709 元数据完整，`has_b_frames=0`。现默认 `maxrate=8000k`，体积会随场景明显增大、画质同步提高，可按需下调项目设置；不再经过 FFmpeg 的 NVENC 路径。连续 60 帧重复测试稳定、无卡死。
+  - `encoder="hevc_nvenc"`（直连 NVENC SDK，HEVC Main10 / yuv420p10le，默认 p6 / VBR）900 帧：默认现为 `q=16 / maxrate=8000k`，文件 **9.37 MB（4.99 Mb/s）**，录制 9.77 s（92.2 fps）；此前 `q=18 / maxrate=2600k` 为 4.20 MB（2.23 Mb/s）；`maxrate=8000k / q=16` 的码流仍保持 900 帧 / 15.000 s 与完整元数据；连续 3 次 60 帧测试稳定无卡死。
   - H.264 仍为 8-bit 4:2:0，暗部渐变条带无法像 HEVC Main10 那样从源头消除；需要无条带画质请保持默认 `auto`（直连 SDK `hevc_nvenc`）或显式 `hevc_nvenc`/`hevc_qsv`（10-bit）。
-  - 参数实验：SDK `p7` 可用且比 p6 快/略优；`maxrate` 2200/2400/2600 对应体积 2.50/2.65/3.21 MB，现为画质优先默认 8000k（900 帧约 9.37 MB / 4.99 Mb/s）；FFmpeg 的 p7 与 lookahead 卡死问题在直连 SDK 中不存在。
+  - 参数实验：旧版 SDK 写死 p7；现默认 p6（实测 p5/p6/p7 见上，p6 速度/体积均衡，p7 更慢约 15–18%，p5 略更快、体积相当）；`maxrate` 2200/2400/2600 对应体积 2.50/2.65/3.21 MB，现为画质优先默认 8000k（900 帧约 9.37 MB / 4.99 Mb/s）；FFmpeg 的 p7 与 lookahead 卡死问题在直连 SDK 中不存在。
 - 对比旧配置（`h264_nvenc` p5 + `maxrate 12M` + q10）：108 s 视频约 153 MB / 11.4 Mb/s；新默认使用直连 SDK 的 HEVC 10-bit（`hevc_nvenc`），文件显著更小，暗部渐变与文字边缘更干净。
 - 独立渲染线程 `thread_model=2`（Forward+，1920×1080@60）：600 帧录制 4.38 s（136.9 fps，228% 实时），输出 600 帧 / 10.000 s，0 条每帧同步警告；同机 `--render-thread safe` 300 帧 2.92 s（102.8 fps），两种模式性能同一水平。录制日志中一次性出现的 `WARNING: In rare cases the separate rendering thread feature can result...` 是 PR 126034 的项目启动提示，不是同步警告。
 - 320×180 确定性帧编号测试（`thread_model=2`）：900 帧全部按 `+1` 连续解码，无丢帧/重复/乱序。
