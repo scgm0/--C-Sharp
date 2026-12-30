@@ -196,11 +196,15 @@ public partial class MusicPlayer : Node {
 		float textWidth = MeasureHudText(text);
 		if (scroll && MarqueeSpeed > 0f) {
 			float gapWidth = MeasureHudText(MarqueeGap);
-			// 重复两遍并在中间留间隔，使滚动从末尾回到开头时首尾相接无跳变；
-			// 短曲名与长曲名同样循环滚动，滚动速度一致。
-			_hudLabel.Text = text + MarqueeGap + text;
-			_hudLabel.Size = new Vector2(textWidth * 2f + gapWidth, _hudClip.Size.Y);
-			_marqueeCycleWidth = textWidth + gapWidth;
+			float cycleWidth = textWidth + gapWidth;
+			// 把「曲名 + 间隔」重复足够多份，铺满「裁切宽度 + 一个滚动周期」，
+			// 这样无论曲名多短，从右侧滚入时都是逐字平滑出现，不会在周期回绕时突然冒出多个字。
+			int copies = Math.Max(2, 1 + (int)MathF.Ceiling(_hudClip.Size.X / Math.Max(cycleWidth, 1f)));
+			var builder = new System.Text.StringBuilder();
+			for (int i = 0; i < copies; i++) builder.Append(text).Append(MarqueeGap);
+			_hudLabel.Text = builder.ToString();
+			_hudLabel.Size = new Vector2(copies * cycleWidth, _hudClip.Size.Y);
+			_marqueeCycleWidth = cycleWidth;
 			_marqueeActive = _marqueeCycleWidth > 0.0;
 		} else {
 			// 临时状态/状态提示：静态左对齐显示，不滚动。
