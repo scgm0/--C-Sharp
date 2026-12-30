@@ -40,6 +40,8 @@ public partial class OpportunityZone : Control {
 	public const float PanelHeight = 308f;
 	public const float BandGap = 6f;
 	public const float BandHeight = 28f;
+	// 格子之间的灰色隔墙宽度：落在隔墙范围内的球心会被推回最近一侧的格子内部，避免判定落在两格之间。
+	public const float CellWallWidth = 5f;
 	public const float BallRadius = 8f;
 	// 均匀铺满整个发球区的旋转小方块阵列（8 列 × 5 行）：中心间距约 45×53px，方块边长 14px。
 	// 每个方块各自绕自身中心旋转（方向/角速度/相位不同）。
@@ -61,6 +63,15 @@ public partial class OpportunityZone : Control {
 
 	// 六条等宽条带（每条 60px，6 条合计 360 = GridWidth）：每两个属性格后接一个白色出生格。
 	private const float SegmentWidth = GridWidth / 6f;
+
+	/// <summary>第 i 段归属于哪种机缘：出生格沿用左侧属性段（这样落在白色出生格时，机缘按该属性段计算）。</summary>
+	public static 机缘类型 SegmentKind(int index) {
+		int i = (index % Pattern.Length + Pattern.Length) % Pattern.Length;
+		int prev = (i - 1 + Pattern.Length) % Pattern.Length;
+		while (Pattern[prev].IsBirth) prev = (prev - 1 + Pattern.Length) % Pattern.Length;
+		return Pattern[i].IsBirth ? Pattern[prev].Kind : Pattern[i].Kind;
+	}
+
 	private static readonly Segment[] Pattern = [
 		new(机缘类型.灵机, false, SegmentWidth, new Color(0.30f, 0.54f, 0.70f, 0.92f)),
 		new(机缘类型.慧根, false, SegmentWidth, new Color(0.72f, 0.60f, 0.30f, 0.92f)),
@@ -83,6 +94,7 @@ public partial class OpportunityZone : Control {
 		public bool IsPercent;
 		public bool HasLegacy;
 		public GlData.RuinLegacySnapshot Legacy;
+		public GlData.TabooLegacySnapshot TabooLegacy;
 	}
 
 	private readonly Queue<BallRequest> _pendingQueue = new(4);
@@ -138,6 +150,7 @@ public partial class OpportunityZone : Control {
 	public bool IsPercentBall => FirstBall()?.IsPercent ?? false;
 	public bool CurrentHasLegacy => FirstBall()?.HasLegacy ?? false;
 	public GlData.RuinLegacySnapshot CurrentLegacy => FirstBall()?.Legacy ?? default;
+	public GlData.TabooLegacySnapshot CurrentTabooLegacy => FirstBall()?.TabooLegacy ?? default;
 	public float Initial灵机 => FirstBall()?.Initial灵机 ?? 0f;
 	public float Initial慧根 => FirstBall()?.Initial慧根 ?? 0f;
 	public float Initial续命 => FirstBall()?.Initial续命 ?? 0f;
@@ -168,9 +181,9 @@ public partial class OpportunityZone : Control {
 		EnqueueRequest(new BallRequest { IsPercent = false, HasLegacy = false });
 	}
 
-	/// <summary>禁忌球陨落：投下一颗彩色百分比机缘球（方案2）。</summary>
-	public void QueueTabooBall() {
-		EnqueueRequest(new BallRequest { IsPercent = true, HasLegacy = false });
+	/// <summary>禁忌球陨落：投下一颗彩色百分比机缘球（方案2），初始全属性由禁忌属性快照换算。</summary>
+	public void QueueTabooBall(GlData.TabooLegacySnapshot legacy = default) {
+		EnqueueRequest(new BallRequest { IsPercent = true, HasLegacy = false, TabooLegacy = legacy });
 	}
 
 	private void EnqueueRequest(BallRequest request) {
@@ -222,7 +235,11 @@ public partial class OpportunityZone : Control {
 		UpdateLabels();
 	}
 
-	/// <summary>创建 6 段跑马灯格子的独立节点（每段一个主格 + 一个跨右边界时显示的续格），碰撞特效直接挂在格子上。</summary>
+	/// <summary>
+	/// 创建 6 段跑马灯格子的独立节点（每段一个主格 + 一个跨越界时补齐的续格）：
+	/// 格子直接挂在发球区本地的 Cells 层上，按“当前可见宽度”实时重绘（底色/文字/出生格圆点/特效都以可见宽度重新排布，
+	/// 跨边界时文字居中挤压、被遮部分收缩，保持连续绘制的观感）；每格左缘绘制灰色隔墙。
+	/// </summary>
 	private void BuildCells() {
 		if (_cellLayer is not null) return;
 		_cellLayer = new Node2D { Name = "Cells" };
@@ -232,10 +249,10 @@ public partial class OpportunityZone : Control {
 		for (int i = 0; i < Pattern.Length; i++) {
 			var main = new OpportunityCell { Name = $"Cell{i}" };
 			_cellLayer.AddChild(main);
-			main.Configure(this, i, false, Pattern[i].Kind, Pattern[i].IsBirth, Pattern[i].Width, Pattern[i].Tint);
+			main.Configure(this, i, false, SegmentKind(i), Pattern[i].IsBirth, Pattern[i].Width, Pattern[i].Tint);
 			var wrap = new OpportunityCell { Name = $"Cell{i}_Wrap" };
 			_cellLayer.AddChild(wrap);
-			wrap.Configure(this, i, true, Pattern[i].Kind, Pattern[i].IsBirth, Pattern[i].Width, Pattern[i].Tint);
+			wrap.Configure(this, i, true, SegmentKind(i), Pattern[i].IsBirth, Pattern[i].Width, Pattern[i].Tint);
 			wrap.Visible = false;
 			_cells[i * 2] = main;
 			_cells[i * 2 + 1] = wrap;
@@ -243,7 +260,7 @@ public partial class OpportunityZone : Control {
 		SyncCells();
 	}
 
-	/// <summary>每帧按跑马灯滚动量更新各格子节点的 Position.X（从右向左）；跨边界时用续格补齐。</summary>
+	/// <summary>每帧按跑马灯滚动量更新各格子节点的位置与可见宽度（从右向左）；跨边界时用续格补齐，宽度取实际可见部分。</summary>
 	private void SyncCells() {
 		if (_cells is null) return;
 		float shift = _rollCarry % GridWidth;
@@ -253,11 +270,12 @@ public partial class OpportunityZone : Control {
 			float segX = acc - shift;
 			while (segX < 0f) segX += GridWidth;
 			while (segX >= GridWidth) segX -= GridWidth;
+			float visible = Mathf.Min(w, GridWidth - segX);
 			var main = _cells[i * 2];
 			if (main is not null) {
 				main.Visible = true;
 				main.Position = new Vector2(GridLeft + segX, BandY);
-				main.Width = w;
+				main.Width = visible;
 			}
 			float overflow = segX + w - GridWidth;
 			var wrap = _cells[i * 2 + 1];
@@ -272,6 +290,26 @@ public partial class OpportunityZone : Control {
 			}
 			acc += w;
 		}
+	}
+
+	/// <summary>
+	/// 把落点 X 夹出格子隔墙范围：如果球心正好落在两格之间的灰色隔墙上，则按球心偏向一侧推回该格内部（返回仍落在格内）。
+	/// 判定与 SampleAt 使用同一坐标，避免“落在两个格子中间”归属不明。
+	/// </summary>
+	public float ResolveLandingX(float ballX) {
+		float x = Mathf.Clamp(ballX, 0f, GridWidth - 0.01f);
+		// 段边界在 wrapped = acc（第 i 段起点，等同于第 i-1 段终点）；隔墙位于这些边界两侧各 CellWallWidth*0.5 内。
+		for (int i = 0; i < Pattern.Length; i++) {
+			float boundary = (i * SegmentWidth - _rollCarry) % GridWidth;
+			if (boundary < 0f) boundary += GridWidth;
+			float half = CellWallWidth * 0.5f;
+			float delta = x - boundary;
+			delta = Mathf.Wrap(delta + GridWidth * 0.5f, -GridWidth * 0.5f, GridWidth * 0.5f);
+			if (Mathf.Abs(delta) <= half) {
+				return Mathf.PosMod(boundary + (delta >= 0f ? half + 0.01f : -half - 0.01f), GridWidth);
+			}
+		}
+		return x;
 	}
 
 	private void SpawnBall(BallRequest request) {
@@ -319,7 +357,8 @@ public partial class OpportunityZone : Control {
 				var cell = _cells[i];
 				if (cell is null || !cell.Visible) continue;
 				if (!cell.CoversLocal(zoneX, 0.75f)) continue;
-				Vector2 localRipple = new(Mathf.Clamp(zoneX - cell.Position.X, 0f, cell.Width), BandHeight * 0.5f);
+				float cellWall = cell.Secondary ? 0f : Mathf.Min(CellWallWidth, cell.Width);
+				Vector2 localRipple = new(Mathf.Clamp(zoneX - cell.Position.X, cellWall, cell.Width), BandHeight * 0.5f);
 				cell.TriggerLanding(effectColor, rippleDuration, rippleRadius, localRipple);
 				applied = true;
 			}

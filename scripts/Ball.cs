@@ -811,7 +811,14 @@ public partial class Ball : RigidBody2D {
 				AnnouncementKind.TabooDeath,
 				CreateAnnouncementSubject(AnnouncementRole.Victim));
 			// 禁忌陨落：机缘发球区投下一颗彩色百分比机缘球（在 OnDeath 物理回调内，由 GlData/Main 负责延迟入树）。
-			GlData.NotifyTabooDied(GlobalPosition);
+			GlData.NotifyTabooDied(new GlData.TabooLegacySnapshot {
+				Aptitude = 资质,
+				Damage = 伤害,
+				LifeCap = 生命上限,
+				Life = 生命,
+				Realm = (int)境界,
+				Color = BodyColor
+			});
 		} else {
 			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
 		}

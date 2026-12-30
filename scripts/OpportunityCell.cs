@@ -16,7 +16,16 @@ public partial class OpportunityCell : Node2D {
 	[Export] public Color Tint = new(0.96f, 0.97f, 1.0f, 0.95f);
 
 	public OpportunityZone ParentZone;
-	public float Width { get; set; } = OpportunityZone.GridWidth / 6f;
+	private float _width = OpportunityZone.GridWidth / 6f;
+	/// <summary>当前可见宽度（由发球区每帧按跑马灯滚动裁剪后写入）；变化时立即重绘，使格子与文本按可见宽度实时重排。</summary>
+	public float Width {
+		get => _width;
+		set {
+			if (Mathf.Abs(_width - value) < 0.01f) return;
+			_width = value;
+			QueueRedraw();
+		}
+	}
 	public float Height => OpportunityZone.BandHeight;
 
 	public bool IsFlashing => _flashAge < _flashDuration;
@@ -34,7 +43,7 @@ public partial class OpportunityCell : Node2D {
 
 	public override void _Ready() {
 		Width = SegmentWidth;
-		Position = new Vector2(0f, OpportunityZone.GridTop + OpportunityZone.GridHeight + OpportunityZone.BandGap);
+		Position = Vector2.Zero;
 	}
 
 	public void Configure(OpportunityZone zone, int slotIndex, bool secondary, OpportunityZone.机缘类型 kind, bool isBirth, float width, Color tint) {
@@ -49,10 +58,10 @@ public partial class OpportunityCell : Node2D {
 		QueueRedraw();
 	}
 
-	/// <summary>格子本地 X 范围是否覆盖给定发球区局部 X 坐标（含 epsilon）。</summary>
-	public bool CoversLocal(float localX, float epsilon = 0.5f) {
+	/// <summary>格子可见范围（发球区局部坐标，含 epsilon）是否覆盖给定 X。</summary>
+	public bool CoversLocal(float zoneLocalX, float epsilon = 0.5f) {
 		float x = Position.X;
-		return localX >= x - epsilon && localX <= x + Width + epsilon;
+		return zoneLocalX >= x - epsilon && zoneLocalX <= x + Width + epsilon;
 	}
 
 	/// <summary>清除闪光/涟漪状态（重置发球区时用）。</summary>
@@ -85,21 +94,40 @@ public partial class OpportunityCell : Node2D {
 	}
 
 	public override void _Draw() {
-		float w = Width;
+		float w = Mathf.Max(Width, 0.5f);
 		float h = Height;
-		// 1) 格子底色与标签（本地坐标 0..w × 0..h）；格子位置由发球区每帧更新 Position.X。
-		Rect2 rect = new(1f, 0f, Mathf.Max(w - 2f, 1f), h);
-		DrawRect(rect, Tint, true);
-		if (IsBirth) {
-			Vector2 c = new(w * 0.5f, h * 0.5f);
-			DrawCircle(c, 3.2f, new Color(0.05f, 0.08f, 0.14f, 0.85f));
-			DrawCircle(c, 1.2f, Colors.White);
-		} else if (w >= 18f) {
-			DrawString(ThemeDB.FallbackFont, new Vector2(1f, h - 8f), OpportunityZone.TypeName(Kind), HorizontalAlignment.Center, w - 2f, 12, new Color(0.97f, 0.97f, 0.95f, 0.95f));
-		}
-		DrawRect(new Rect2(0.5f, 0f, Mathf.Max(w - 1f, 1f), h), new Color(1f, 1f, 1f, 0.10f), false, 1f);
+		// 续格（Secondary）是跨出右边界后回到左侧的那一段，它的左缘不是真正格界，不能画隔墙。
+		float wall = Secondary ? 0f : Mathf.Min(OpportunityZone.CellWallWidth, w);
 
-		// 2) 碰撞特效：全部本地坐标，随本格子一起滚动，和格子完全同步。
+		// 1) 格子底色：按当前可见宽度实时重绘（跨边界时可见宽变窄，文字/圆点随之重新居中，呈现被挤压的效果）。
+		DrawRect(new Rect2(0f, 0f, w, h), Tint, true);
+		DrawRect(new Rect2(0f, 0f, w, 1f), new Color(1f, 1f, 1f, 0.16f), true);
+
+		// 2) 左右两格之间的灰色隔墙：画在每格左缘（跨边界续格不画），把相邻格子明确分开。
+		if (wall > 0.01f) {
+			DrawRect(new Rect2(0f, 0f, wall, h), new Color(0.66f, 0.70f, 0.75f, 0.98f), true);
+			DrawRect(new Rect2(Mathf.Max(wall - 1f, 0f), 0f, 1f, h), new Color(0.44f, 0.48f, 0.53f, 0.92f), true);
+		}
+
+		// 内容区（右侧避让隔墙）按当前可见宽度实时居中：跨边界收缩时，文字/出生格圆点随之重新居中
+		// （字号固定 12，被压进更窄的可见格子中居中显示，呈现旧实现那种被挤压的效果，而不是被裁掉）。
+		float contentX = wall;
+		float contentW = Mathf.Max(w - wall, 1f);
+		if (IsBirth) {
+			Vector2 c = new(contentX + contentW * 0.5f, h * 0.5f);
+			float r = Mathf.Clamp(contentW * 0.18f, 1.6f, 3.2f);
+			DrawCircle(c, r, new Color(0.05f, 0.08f, 0.14f, 0.85f));
+			DrawCircle(c, r * 0.38f, Colors.White);
+		} else if (contentW >= 18f) {
+			// 字号固定 12：可见宽度越窄，文字在可见内容区中被挤压得越集中（水平居中），可见宽不足 18 时不画字。
+			string name = OpportunityZone.TypeName(Kind);
+			Font font = ThemeDB.FallbackFont;
+			float avail = Mathf.Max(contentW - 2f, 1f);
+			DrawString(font, new Vector2(contentX + 1f, h - 8f), name, HorizontalAlignment.Center, avail, 12, new Color(0.97f, 0.97f, 0.95f, 0.95f));
+		}
+
+		// 3) 碰撞特效：全部本地坐标（0..w），随本格子一起滚动，和格子完全同步。
+		// 闪光/涟漪底色仍在整个可见宽内绘制（随宽度收缩），不越过格子边界。
 		if (_flashAge < _flashDuration) {
 			float t = Mathf.Clamp(_flashAge / _flashDuration, 0f, 1f);
 			float remain = 1f - t;

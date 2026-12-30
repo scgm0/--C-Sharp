@@ -132,8 +132,18 @@ public partial class GlData : Node {
 	/// <summary>禁地覆灭事件：闯入者存活并覆灭禁地时触发，携带覆灭前禁地的遗泽快照供机缘发球区生成初始属性。</summary>
 	public static event Action<RuinLegacySnapshot> RuinCollapsed;
 
-	/// <summary>禁忌之球陨落事件：禁忌球死亡时触发，供机缘发球区投下一颗彩色百分比机缘球。</summary>
-	public static event Action<Vector2> TabooDied;
+	/// <summary>禁忌之球陨落时传给机缘发球区的属性快照：决定特殊（百分比）机缘球的初始全属性。</summary>
+	public readonly struct TabooLegacySnapshot {
+		public double Aptitude { get; init; }
+		public double Damage { get; init; }
+		public double LifeCap { get; init; }
+		public double Life { get; init; }
+		public int Realm { get; init; }
+		public Color Color { get; init; }
+	}
+
+	/// <summary>禁忌之球陨落事件：禁忌球死亡时触发，携带其属性快照供机缘发球区投下一颗彩色百分比机缘球。</summary>
+	public static event Action<TabooLegacySnapshot> TabooDied;
 
 	public static GlData Instance { get; private set; }
 
@@ -195,9 +205,9 @@ public partial class GlData : Node {
 		RuinCollapsed?.Invoke(legacy);
 	}
 
-	/// <summary>由禁忌之球在死亡时调用，通知机缘发球区投一颗彩色百分比机缘球。</summary>
-	public static void NotifyTabooDied(Vector2 position) {
-		TabooDied?.Invoke(position);
+	/// <summary>由禁忌之球在死亡时调用，通知机缘发球区投一颗彩色百分比机缘球（附带其属性快照）。</summary>
+	public static void NotifyTabooDied(TabooLegacySnapshot legacy) {
+		TabooDied?.Invoke(legacy);
 	}
 
 	public static void RegisterBall(Ball ball) {

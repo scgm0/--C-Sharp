@@ -26,6 +26,7 @@ public partial class 机缘小球 : Node2D {
 	private bool _isPercent;
 	private bool _hasLegacy;
 	private GlData.RuinLegacySnapshot _legacy;
+	private GlData.TabooLegacySnapshot _tabooLegacy;
 	private bool _active;
 	private bool _flightActive;
 	private float _flightT;
@@ -46,6 +47,13 @@ public partial class 机缘小球 : Node2D {
 	private float _initial续命;
 	private float _initial凝脉;
 	private float _initial伤害;
+	private float _percentInitial灵机;
+	private float _percentInitial慧根;
+	private float _percentInitial续命;
+	private float _percentInitial凝脉;
+	private float _percentInitial伤害;
+	private const float TabooPercentWeight = 0.5f;
+	private const float TabooPercentCap = 12f;
 	private Line2D _trail;
 	private Line2D _flightTrail;
 	private Label _tip;
@@ -56,6 +64,12 @@ public partial class 机缘小球 : Node2D {
 	public bool IsPercent => _isPercent;
 	public bool HasLegacy => _hasLegacy;
 	public GlData.RuinLegacySnapshot Legacy => _legacy;
+	public GlData.TabooLegacySnapshot TabooLegacy => _tabooLegacy;
+	public float PercentInitial灵机 => _percentInitial灵机;
+	public float PercentInitial慧根 => _percentInitial慧根;
+	public float PercentInitial续命 => _percentInitial续命;
+	public float PercentInitial凝脉 => _percentInitial凝脉;
+	public float PercentInitial伤害 => _percentInitial伤害;
 	public bool IsFalling => _active;
 	public bool IsFlying => _flightActive;
 	public OpportunityZone.机缘类型 Kind => _kind;
@@ -101,6 +115,7 @@ public partial class 机缘小球 : Node2D {
 		_isPercent = request.IsPercent;
 		_hasLegacy = request.HasLegacy;
 		_legacy = request.Legacy;
+		_tabooLegacy = request.TabooLegacy;
 		_time = 0f;
 		_tipFading = false;
 		_tipFadeT = 0f;
@@ -138,8 +153,7 @@ public partial class 机缘小球 : Node2D {
 		_initial伤害 = 0f;
 		_tipText = "";
 		if (_isPercent) {
-			_kind = (OpportunityZone.机缘类型)GD.RandRange(0, 3);
-			AccumulateAttribute(_kind);
+			RollPercentAttributes();
 			_tipText = "";
 			return;
 		}
@@ -197,6 +211,53 @@ public partial class 机缘小球 : Node2D {
 				_secondary = _initial伤害;
 				break;
 		}
+	}
+
+	/// <summary>
+	/// 特殊（百分比）机缘球的初始属性：初始即拥有全部五类属性（灵机/慧根/续命/凝脉/伤害都非零），
+	/// 并由陨落禁忌球的属性（资质/伤害/生命上限/生命/武圣境界）确定性换算初始百分比（无随机）。
+	/// </summary>
+	private void RollPercentAttributes() {
+		_initial灵机 = _initial慧根 = _initial续命 = _initial凝脉 = _initial伤害 = 0f;
+		_kind = (OpportunityZone.机缘类型)GD.RandRange(0, 3);
+		double apt = _tabooLegacy.Aptitude;
+		double dmg = _tabooLegacy.Damage;
+		double hpCap = _tabooLegacy.LifeCap;
+		double hp = _tabooLegacy.Life;
+		int realm = _tabooLegacy.Realm;
+		if (!double.IsFinite(apt) || apt <= 0.0) apt = 0.1;
+		if (!double.IsFinite(dmg) || dmg <= 0.0) dmg = 1.0;
+		if (!double.IsFinite(hpCap) || hpCap <= 0.0) hpCap = 100.0;
+		if (!double.IsFinite(hp) || hp <= 0.0) hp = hpCap;
+		int realmLevel = Mathf.Max(realm, 0);
+		float tabooBoost = 1.0f + realmLevel * 0.10f;
+		_percentInitial灵机 = ClampPercent(Percent灵机 + HPContrib(hpCap) * 1.25f * tabooBoost + AptContrib(apt) * 1.5f);
+		_percentInitial慧根 = ClampPercent(Percent慧根 + AptContrib(apt) + DmgContrib(dmg) * 0.5f);
+		_percentInitial续命 = ClampPercent(Percent续命 + HPContrib(hpCap) * 0.75f + (float)(hp / hpCap) * 2.0f);
+		_percentInitial凝脉 = ClampPercent(Percent凝脉 + HPContrib(hpCap) + DmgContrib(dmg) * 1.5f * tabooBoost);
+		_percentInitial伤害 = ClampPercent(Percent伤害 + DmgContrib(dmg) * tabooBoost);
+		_attr灵机 = _percentInitial灵机;
+		_attr慧根 = _percentInitial慧根;
+		_attr续命 = _percentInitial续命;
+		_attr凝脉 = _percentInitial凝脉;
+		_secondary = _percentInitial伤害;
+	}
+
+	private static float ClampPercent(float value) {
+		if (!float.IsFinite(value)) return 1f;
+		return Mathf.Clamp(Mathf.Round(value * 10f) / 10f, 1f, TabooPercentCap);
+	}
+
+	private static float HPContrib(double hpCap) {
+		return (float)Mathf.Min(Mathf.Max((hpCap - 100.0) / 400.0, 0.0), 8.0) * TabooPercentWeight;
+	}
+
+	private static float AptContrib(double aptitude) {
+		return (float)Mathf.Min(Mathf.Log(1.0 + aptitude * 0.25) * 2.0, 6.0) * TabooPercentWeight;
+	}
+
+	private static float DmgContrib(double damage) {
+		return (float)Mathf.Min(Mathf.Max((damage - 1.0) * 0.5, 0.0), 6.0) * TabooPercentWeight;
 	}
 
 	/// <summary>落入属性格：把该格对应的属性叠加到小球上（方案1按初始值的固定线性百分比，方案2按百分比幅度）。</summary>
@@ -346,9 +407,11 @@ public partial class 机缘小球 : Node2D {
 
 	/// <summary>小球下缘接触条带（格子）的瞬间：按此刻球心 X 采样滚动条带（与面板同帧绘制一致），立即判定。</summary>
 	private void ResolveLandingContact() {
-		OpportunityZone.SegmentSample sample = _zone.SampleAt(Mathf.Clamp(_ballPos.X, 0f, OpportunityZone.GridWidth - 0.01f));
+		float landingX = _zone.ResolveLandingX(_ballPos.X);
+		_ballPos.X = landingX;
+		OpportunityZone.SegmentSample sample = _zone.SampleAt(landingX);
 		Color ballColor = BallColor;
-		_zone.NotifyBallLanded(this, sample, _ballPos.X, ballColor);
+		_zone.NotifyBallLanded(this, sample, landingX, ballColor);
 		if (sample.IsBirth) {
 			if (_tip is not null && _tip.Visible) {
 				_tipFading = true;
@@ -483,24 +546,8 @@ public partial class 机缘小球 : Node2D {
 		}
 		if (parts.Count == 0) return _isPercent ? "百分比机缘…" : "探索机缘…";
 		if (parts.Count == 1) return parts[0];
-		Font font = _tip?.GetThemeFont("font_size") ?? ThemeDB.FallbackFont;
-		const int fontSize = 16;
-		float maxLineWidth = OpportunityZone.GridWidth - 16f;
-		var sb = new System.Text.StringBuilder();
-		float lineWidth = 0f;
-		for (int i = 0; i < parts.Count; i++) {
-			float partWidth = font is not null ? font.GetStringSize(parts[i], HorizontalAlignment.Left, -1, fontSize).X : parts[i].Length * fontSize;
-			float sepWidth = lineWidth > 0f ? font?.GetStringSize("   ", HorizontalAlignment.Left, -1, fontSize).X ?? 24f : 0f;
-			if (i > 0 && lineWidth + sepWidth + partWidth > maxLineWidth) {
-				sb.Append('\n');
-				lineWidth = partWidth;
-			} else {
-				if (lineWidth > 0f) sb.Append("   ");
-				lineWidth += sepWidth + partWidth;
-			}
-			sb.Append(parts[i]);
-		}
-		return sb.ToString();
+		// 竖直排列：每条属性单独一行。
+		return string.Join("\n", parts);
 	}
 
 	private void DrawBall(Vector2 p, Color c) {

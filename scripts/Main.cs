@@ -52,6 +52,9 @@ public partial class Main : Node2D {
 	private OpportunityZone _opportunityZone;
 	private Label _zoneStatusLabel;
 	private ColorRect _yearProgressFill;
+	private Label _fpsLabel;
+	private float _fpsRefreshTimer;
+	private float _fpsDisplay;
 	private const float YearProgressWidth = 318f;
 	private const float IntroSeconds = 4.5f;
 	private const float IntroFadeSeconds = 0.5f;
@@ -209,9 +212,23 @@ public partial class Main : Node2D {
 			Ball.TickTips(delta);
 			VisualFx.Tick(delta);
 		}
+		UpdateFps(delta);
 		UpdateAnnouncement(delta);
 		UpdateBallFocus();
 		UpdateFocusCamera(delta);
+	}
+
+	/// <summary>FPS 显示：每 0.25 秒取引擎实时帧率刷新右下角标签（暂停/特殊聚焦期间也持续刷新）。</summary>
+	private void UpdateFps(double delta) {
+		if (_fpsLabel is null) return;
+		_fpsRefreshTimer -= (float)delta;
+		if (_fpsRefreshTimer > 0.0) return;
+		_fpsRefreshTimer = 0.25f;
+		double fpsRaw = Engine.GetFramesPerSecond();
+		float fps = (float)fpsRaw;
+		if (!float.IsFinite(fps) || fps <= 0f) fps = _fpsDisplay > 0f ? _fpsDisplay : 1f;
+		_fpsDisplay = fps;
+		_fpsLabel.Text = $"FPS {(int)Mathf.Round(fps)}";
 	}
 
 	private void ReleaseSpecialTimePause() {
@@ -666,15 +683,15 @@ public partial class Main : Node2D {
 		Callable.From(() => QueueOpportunityBall(legacy, false)).CallDeferred();
 	}
 
-	/// <summary>禁忌之球陨落回调：机缘发球区投下一颗彩色百分比机缘球（方案2）。</summary>
-	private void OnTabooDied(Vector2 position) {
-		Callable.From(() => { QueueOpportunityBall(default, true); }).CallDeferred();
+	/// <summary>禁忌之球陨落回调：机缘发球区投下一颗彩色百分比机缘球（方案2），其初始全属性由禁忌属性决定。</summary>
+	private void OnTabooDied(GlData.TabooLegacySnapshot legacy) {
+		Callable.From(() => QueueOpportunityBall(default, true, legacy)).CallDeferred();
 	}
 
-	private void QueueOpportunityBall(GlData.RuinLegacySnapshot legacy, bool isPercent) {
+	private void QueueOpportunityBall(GlData.RuinLegacySnapshot legacy, bool isPercent, GlData.TabooLegacySnapshot tabooLegacy = default) {
 		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || _ending) return;
 		if (isPercent) {
-			_opportunityZone?.QueueTabooBall();
+			_opportunityZone?.QueueTabooBall(tabooLegacy);
 		} else {
 			_opportunityZone?.QueueRuinBall(legacy);
 		}
@@ -778,6 +795,15 @@ public partial class Main : Node2D {
 			dateCaption.Text = $"限时 {限时} 年";
 		}
 		_zoneStatusLabel = hud.GetNodeOrNull<Label>("ZoneStatus");
+		_fpsLabel = GetNodeOrNull<Label>("%FpsLabel");
+		if (_fpsLabel is not null) {
+			UpdateFps(1.0);
+		}
+		else {
+			_fpsLabel = MakeLabel("FPS --", new Vector2(1776, 1040), new Vector2(110, 24), 15, new Color(0.72f, 0.78f, 0.88f, 0.75f), HorizontalAlignment.Right);
+			GetNode<Control>("HudLayer/Hud").AddChild(_fpsLabel);
+			UpdateFps(1.0);
+		}
 		_opportunityZone = hud.GetNodeOrNull<OpportunityZone>("OpportunityZone");
 		_opportunityZone?.BindLabels(_zoneStatusLabel);
 
