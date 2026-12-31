@@ -22,6 +22,7 @@ tcuCtxCreate_v2 *p_cuCtxCreate = nullptr;
 tcuCtxDestroy_v2 *p_cuCtxDestroy = nullptr;
 tcuCtxPushCurrent_v2 *p_cuCtxPushCurrent = nullptr;
 tcuCtxPopCurrent_v2 *p_cuCtxPopCurrent = nullptr;
+tcuCtxGetCurrent *p_cuCtxGetCurrent = nullptr;
 tcuGetErrorString *p_cuGetErrorString = nullptr;
 NVENCSTATUS(NVENCAPI *p_nvEncCreateInstance)(NV_ENCODE_API_FUNCTION_LIST *) = nullptr;
 
@@ -46,6 +47,7 @@ bool load_libs(std::string &error) {
 				!load_symbol(g_cuda_lib, "cuCtxDestroy_v2", p_cuCtxDestroy) ||
 				!load_symbol(g_cuda_lib, "cuCtxPushCurrent_v2", p_cuCtxPushCurrent) ||
 				!load_symbol(g_cuda_lib, "cuCtxPopCurrent_v2", p_cuCtxPopCurrent) ||
+				!load_symbol(g_cuda_lib, "cuCtxGetCurrent", p_cuCtxGetCurrent) ||
 				!load_symbol(g_cuda_lib, "cuGetErrorString", p_cuGetErrorString)) {
 			error = "libcuda.so.1 is missing required CUDA symbols";
 			return false;
@@ -62,6 +64,11 @@ bool load_libs(std::string &error) {
 		}
 	}
 	return true;
+}
+
+bool nv_input_force_p010() {
+	const char *v = std::getenv("GDFF_NV_INPUT");
+	return v != nullptr && v[0] != '\0' && std::strcmp(v, "p010") == 0;
 }
 
 const char *cuda_err(CUresult r) {
@@ -116,14 +123,20 @@ struct NvencSdkEncoder::Impl {
 		bool pushed;
 		explicit CtxScope(Impl *p) :
 				self(p), pushed(false) {
-			if (self->ctx && p_cuCtxPushCurrent) {
-				pushed = p_cuCtxPushCurrent(self->ctx) == CUDA_SUCCESS;
+			if (p->ctx) {
+				// 已在本线程 current 时无需再 push（避免某些驱动上重复 push 失败）。
+				if (p_cuCtxGetCurrent) {
+					CUcontext cur = nullptr;
+					if (p_cuCtxGetCurrent(&cur) == CUDA_SUCCESS && cur == p->ctx) {
+						return;
+					}
+				}
+				pushed = self->push_ctx();
 			}
 		}
 		~CtxScope() {
-			if (pushed && p_cuCtxPopCurrent) {
-				CUcontext old = nullptr;
-				p_cuCtxPopCurrent(&old);
+			if (pushed) {
+				self->pop_ctx();
 			}
 		}
 	};
@@ -132,14 +145,27 @@ struct NvencSdkEncoder::Impl {
 		if (!ctx || !p_cuCtxPushCurrent) {
 			return false;
 		}
+		// 某些驱动在上下文已经是当前上下文时 push 可能失败；先检查当前上下文。
+		if (p_cuCtxGetCurrent) {
+			CUcontext cur = nullptr;
+			if (p_cuCtxGetCurrent(&cur) == CUDA_SUCCESS && cur == ctx) {
+				return true;
+			}
+		}
 		return p_cuCtxPushCurrent(ctx) == CUDA_SUCCESS;
 	}
 
 	void pop_ctx() {
-		if (p_cuCtxPopCurrent) {
-			CUcontext old = nullptr;
-			p_cuCtxPopCurrent(&old);
+		if (!ctx || !p_cuCtxPopCurrent) {
+			return;
 		}
+		CUcontext cur = nullptr;
+		if (p_cuCtxGetCurrent && p_cuCtxGetCurrent(&cur) == CUDA_SUCCESS && cur != ctx) {
+			// 当前线程上没有我们的上下文，不要误弹其它线程/库的上下文。
+			return;
+		}
+		CUcontext old = nullptr;
+		p_cuCtxPopCurrent(&old);
 	}
 
 	void release_nvenc_resources() {
@@ -165,7 +191,7 @@ struct NvencSdkEncoder::Impl {
 
 	bool init_internal(bool p_hevc, uint32_t w, uint32_t h, uint32_t p_fps,
 			const std::string &preset, const std::string &rate_mode,
-			int quality, uint32_t max_bitrate_kbps, bool p_abgr_input, std::string &error) {
+			int quality, uint32_t max_bitrate_kbps, bool p_abgr_input, bool p_enable_aq, std::string &error) {
 		if (w < 64 || h < 64 || (w & 1) || (h & 1)) {
 			error = "NVENC requires even dimensions of at least 64x64";
 			return false;
@@ -180,13 +206,7 @@ struct NvencSdkEncoder::Impl {
 		fps = p_fps;
 		gop = fps * 2;
 		hevc = p_hevc;
-		abgr_input = p_abgr_input;
-		if (abgr_input) {
-			const char *forced = std::getenv("GDFF_NV_INPUT");
-			if (forced && std::string(forced) == "p010") {
-				abgr_input = false;
-			}
-		}
+		abgr_input = p_abgr_input && !nv_input_force_p010();
 		if (!load_libs(error)) {
 			return false;
 		}
@@ -230,9 +250,17 @@ struct NvencSdkEncoder::Impl {
 			ctx = nullptr;
 			return false;
 		}
-		// 所有编码调用都在同一个写线程完成：创建上下文后保持其 current，
-		// 不要每帧 push/pop（否则驱动会在每帧同步，性能骤降甚至卡住）。
-		if (p_cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
+		// 创建上下文后使它成为初始化线程的 current；写线程启动时通过 BindThread() 切到写线程。
+		// （init_internal 结束时不再 pop，由调用方决定何时 UnbindThread。）
+		if (p_cuCtxGetCurrent) {
+			CUcontext cur = nullptr;
+			if (!(p_cuCtxGetCurrent(&cur) == CUDA_SUCCESS && cur == ctx)) {
+				if (p_cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
+					error = "failed to make CUDA context current";
+					return false;
+				}
+			}
+		} else if (p_cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
 			error = "failed to make CUDA context current";
 			return false;
 		}
@@ -292,11 +320,11 @@ struct NvencSdkEncoder::Impl {
 		config.rcParams.enableLookahead = 0;
 		config.rcParams.lookaheadDepth = 0;
 		config.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
-		config.rcParams.enableAQ = 1;
+		config.rcParams.enableAQ = p_enable_aq ? 1 : 0;
 		config.rcParams.aqStrength = 10;
 		// HEVC + Temporal AQ 在本机驱动会导致 nvEncEncodePicture 直接崩溃；H.264 正常。
 		config.rcParams.enableTemporalAQ = hevc ? 0 : 1;
-		// 实验用环境变量（用于参数对比矩阵；默认保持原行为）。
+		// 实验用环境变量（用于参数对比矩阵；默认保持项目设置的行为）。
 		if (const char *v = std::getenv("GDFF_NV_AQ")) {
 			config.rcParams.enableAQ = std::atoi(v) ? 1 : 0;
 		}
@@ -569,11 +597,11 @@ NvencSdkEncoder::~NvencSdkEncoder() {
 bool NvencSdkEncoder::Initialize(bool hevc, uint32_t width, uint32_t height, uint32_t fps,
 		const std::string &preset, const std::string &rate_mode,
 		int quality, uint32_t max_bitrate_kbps, std::string &error,
-		InputFormat input_format) {
+		InputFormat input_format, bool enable_aq) {
 	Destroy();
 	error.clear();
-	const bool want_abgr = input_format == InputFormat::Abgr && std::getenv("GDFF_NV_INPUT") == nullptr;
-	bool ok = impl_->init_internal(hevc, width, height, fps, preset, rate_mode, quality, max_bitrate_kbps, want_abgr, error);
+	const bool want_abgr = input_format == InputFormat::Abgr && !nv_input_force_p010();
+	bool ok = impl_->init_internal(hevc, width, height, fps, preset, rate_mode, quality, max_bitrate_kbps, want_abgr, enable_aq, error);
 	if (!ok) {
 		Destroy();
 	}
@@ -590,6 +618,19 @@ bool NvencSdkEncoder::Encode(const uint8_t *data, size_t bytes, std::vector<uint
 
 bool NvencSdkEncoder::UsesAbgrInput() const {
 	return impl_ != nullptr && impl_->initialized && impl_->abgr_input;
+}
+
+bool NvencSdkEncoder::BindThread() {
+	if (impl_ == nullptr || impl_->ctx == nullptr) {
+		return impl_ != nullptr;
+	}
+	return impl_->push_ctx();
+}
+
+void NvencSdkEncoder::UnbindThread() {
+	if (impl_ != nullptr && impl_->ctx != nullptr) {
+		impl_->pop_ctx();
+	}
 }
 
 bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
@@ -618,6 +659,10 @@ bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
 void NvencSdkEncoder::Destroy() {
 	if (!impl_) {
 		return;
+	}
+	if (impl_->ctx) {
+		// Destroy() 可能在初始化线程（已 Unbind）或关闭线程上调用，确保上下文在该线程 current。
+		impl_->push_ctx();
 	}
 	if (impl_->prof && impl_->prof_frames > 0 && std::getenv("GDFF_NV_PROF")) {
 		const double n = static_cast<double>(impl_->prof_frames);

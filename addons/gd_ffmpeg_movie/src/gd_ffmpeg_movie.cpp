@@ -1089,6 +1089,8 @@ private:
 	bool sdk_abgr_active_ = false;
 	bool sdk_initialized_ = false;
 	int max_bitrate_kbps_ = 12000;
+	// 是否启用 NVENC 空间 AQ（自适应量化）：关闭可显著提速，代价是码率/体积略增。
+	bool sdk_use_aq_ = true;
 	NvencSdkEncoder *sdk_encoder_ = nullptr;
 	std::string sdk_preset_ = "p6";
 	uint64_t sdk_mux_usec_ = 0;
@@ -1218,6 +1220,15 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	sdk_preset_ = preset;
 
+	// NVENC 自适应量化（spatial AQ，默认开启）。关闭可把 1080p60 HEVC 编码耗时降低约 15~20%，
+	// 但码率/文件体积会增大约 5%，画质略有差异（同源离线对比 PSNR 约 53 dB）。
+	// 需要极限录制性能时可在项目设置里设 gd_movie_writer/aq=false（或录制时临时用 GDFF_NV_AQ=0）。
+	bool use_aq = bool(ps->get_setting("gd_movie_writer/aq", true));
+	if (const char *aq_env = std::getenv("GDFF_NV_AQ")) {
+		use_aq = std::atoi(aq_env) != 0;
+	}
+	sdk_use_aq_ = use_aq;
+
 	// 峰值码率上限（kbps）：真正决定复杂画面的文件大小和码流上限。
 	// 默认 12000 kbps（12 Mbps）：提高复杂画面/暗部/文字清晰度（较 8000 进一步提升）；
 	// 需要更小体积时可在项目设置中下调到 3000~8000。
@@ -1325,9 +1336,9 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		use_yuv444_ = false;
 		use_hevc10_ = sdk_hevc_;
 		// 默认尝试 ABGR 直供（NVENC 内部做 RGB→YUV，省掉主线程转换与 P010 拷贝）；
-		// GDFF_NV_INPUT=p010 可强制使用旧的 P010/NV12 输入做对比。
+		// GDFF_NV_INPUT=p010 可强制使用旧的 P010/NV12 输入做对比；空字符串视为未设置。
 		const char *input_env = std::getenv("GDFF_NV_INPUT");
-		sdk_try_abgr_ = !(input_env && std::string(input_env) == "p010");
+		sdk_try_abgr_ = !(input_env && input_env[0] != '\0' && std::string(input_env) == "p010");
 	} else {
 		sdk_mode_ = false;
 		bool use_444 = false;
@@ -1410,12 +1421,48 @@ Error GDFFmpegMovieWriter::_start_sdk_mux() {
 	}
 	sdk_written_frames_ = 0;
 	sdk_mux_usec_ = 0;
+
+	// 在主线程同步初始化 NVENC：这样 `sdk_abgr_active_` 在首帧写入前就已确定，
+	// 主线程能准确决定走 ABGR 直供还是回退 P010/NV12 转换。
+	sdk_abgr_active_ = false;
+	sdk_initialized_ = false;
+	if (sdk_encoder_ == nullptr) {
+		sdk_encoder_ = new NvencSdkEncoder();
+	}
+	{
+		std::string sdk_err;
+		const int sdk_q = atoi(qstr_.c_str());
+		const NvencSdkEncoder::InputFormat input_fmt = sdk_try_abgr_ ? NvencSdkEncoder::InputFormat::Abgr : NvencSdkEncoder::InputFormat::Auto;
+		const bool abgr_requested = sdk_try_abgr_;
+		bool init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, input_fmt, sdk_use_aq_);
+		sdk_abgr_active_ = init_ok && sdk_encoder_->UsesAbgrInput();
+		if (!init_ok && abgr_requested) {
+			// ABGR 输入在当前驱动/参数组合不可用时回退旧 P010/NV12 行为。
+			sdk_err.clear();
+			init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, NvencSdkEncoder::InputFormat::Auto, sdk_use_aq_);
+			sdk_abgr_active_ = false;
+		}
+		if (!init_ok) {
+			delete sdk_encoder_;
+			sdk_encoder_ = nullptr;
+			std::lock_guard<std::mutex> lock(mutex_);
+			_fail_locked("NVENC SDK init failed: " + sdk_err);
+			UtilityFunctions::push_error(String::utf8(("[GDFFmpegMovie] NVENC SDK init failed: " + sdk_err).c_str()));
+			return ERR_CANT_CREATE;
+		}
+		sdk_initialized_ = true;
+		// 上下文将在写线程里 BindThread() 重新设为 current；初始化线程先弹出。
+		sdk_encoder_->UnbindThread();
+		const char *tune_env = std::getenv("GDFF_NV_TUNING");
+		const std::string init_msg = std::string("[GDFFmpegMovie] NVENC SDK initialized: codec=") + (sdk_hevc_ ? "hevc" : "h264") + " preset=" + sdk_preset_ + " rc=vbr q=" + qstr_ + " maxrate=" + maxrate_str_ + " aq=" + (sdk_use_aq_ ? "1" : "0") + " input=" + (sdk_abgr_active_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12le")) + (tune_env ? (std::string(" tuning=") + tune_env) : std::string());
+		UtilityFunctions::print(String::utf8(init_msg.c_str()));
+	}
 	begin_time_ = std::chrono::steady_clock::now();
 	writer_thread_ = std::thread(&GDFFmpegMovieWriter::_writer_loop, this);
 
 	const std::string size_str = std::to_string(movie_width_) + "x" + std::to_string(movie_height_);
 	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ +
-			" | encoder=" + encoder_name_ + " mode=nvenc_sdk preset=" + sdk_preset_ + " q=" + qstr_ + " pix_fmt=" + std::string(sdk_try_abgr_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12")) +
+			" | encoder=" + encoder_name_ + " mode=nvenc_sdk preset=" + sdk_preset_ + " q=" + qstr_ + " aq=" + (sdk_use_aq_ ? "1" : "0") + " pix_fmt=" + std::string(sdk_abgr_active_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12")) +
 			" maxrate=" + maxrate_str_ + " (libavformat mux)").c_str()));
 	return OK;
 }
@@ -1881,7 +1928,7 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 
 	if (crop_w == movie_width_ && crop_h == movie_height_) {
 		if (use_yuv_) {
-			if (sdk_mode_ && sdk_try_abgr_ && direct_rgba) {
+			if (sdk_mode_ && sdk_abgr_active_ && direct_rgba) {
 				// 零拷贝直供：不转换，把源 PackedByteArray 的引用（线程安全的引用计数共享）
 				// 传给写线程，由 NVENC 的 ABGR 输入格式在编码器内部做 RGB→YUV。
 				packet.source_bytes = bytes;
@@ -2121,6 +2168,12 @@ void GDFFmpegMovieWriter::_write_end() {
 
 #if GDFF_POSIX
 void GDFFmpegMovieWriter::_writer_loop() {
+	if (sdk_mode_ && sdk_encoder_ != nullptr) {
+		if (!sdk_encoder_->BindThread()) {
+			std::lock_guard<std::mutex> lock(mutex_);
+			_fail_locked("failed to bind CUDA context to writer thread");
+		}
+	}
 	for (;;) {
 		size_t slot_index = 0;
 		bool have_packet = false;
@@ -2144,36 +2197,6 @@ void GDFFmpegMovieWriter::_writer_loop() {
 			continue;
 		}
 		FramePacket &packet = frame_pool_[slot_index];
-
-		if (sdk_mode_ && !sdk_initialized_) {
-			if (sdk_encoder_ == nullptr) {
-				sdk_encoder_ = new NvencSdkEncoder();
-				std::string sdk_err;
-				const int sdk_q = atoi(qstr_.c_str());
-				const NvencSdkEncoder::InputFormat input_fmt = sdk_try_abgr_ ? NvencSdkEncoder::InputFormat::Abgr : NvencSdkEncoder::InputFormat::Auto;
-				const bool abgr_requested = sdk_try_abgr_;
-				bool init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, input_fmt);
-				sdk_abgr_active_ = init_ok && sdk_encoder_->UsesAbgrInput();
-				if (!init_ok && abgr_requested) {
-					// ABGR 输入在当前驱动/参数组合不可用时回退旧 P010/NV12 行为。
-					sdk_err.clear();
-					init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, NvencSdkEncoder::InputFormat::Auto);
-					sdk_abgr_active_ = false;
-				}
-				if (!init_ok) {
-					delete sdk_encoder_;
-					sdk_encoder_ = nullptr;
-					std::lock_guard<std::mutex> lock(mutex_);
-					_fail_locked("NVENC SDK init failed: " + sdk_err);
-					free_slots_.push_back(slot_index);
-					break;
-				}
-				sdk_initialized_ = true;
-				const char *tune_env = std::getenv("GDFF_NV_TUNING");
-				const std::string init_msg = std::string("[GDFFmpegMovie] NVENC SDK initialized: codec=") + (sdk_hevc_ ? "hevc" : "h264") + " preset=" + sdk_preset_ + " rc=vbr q=" + qstr_ + " maxrate=" + maxrate_str_ + " input=" + (sdk_abgr_active_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12le")) + (tune_env ? (std::string(" tuning=") + tune_env) : std::string());
-				UtilityFunctions::print(String::utf8(init_msg.c_str()));
-			}
-		}
 
 		const auto write_begin = std::chrono::steady_clock::now();
 		bool ok = true;
