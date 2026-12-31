@@ -78,6 +78,11 @@ theme/custom_font="res://assets/SourceHanSansSC/SourceHanSansSC-Medium.ttf"
 )]
 }
 
+[internationalization]
+
+locale/include_text_server_data=true
+locale/line_breaking_strictness=2
+
 [physics]
 
 2d/run_on_separate_thread=true
