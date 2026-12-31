@@ -7,10 +7,10 @@ friction = 0.0
 bounce = 1.0
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall0"]
-size = Vector2(30, 840)
+size = Vector2(30, 780)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall1"]
-size = Vector2(30, 840)
+size = Vector2(30, 780)
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall2"]
 size = Vector2(1884, 30)
@@ -20,8 +20,8 @@ size = Vector2(1884, 30)
 
 [node name="DuelField" type="Node2D"]
 process_mode = 1
-InitialBounds = Rect2(48, 100, 1824, 780)
 script = ExtResource("1_duel1")
+InitialBounds = Rect2(48, 100, 1824, 720)
 
 [node name="Wall0" type="AnimatableBody2D" parent="."]
 position = Vector2(33, 540)
@@ -54,7 +54,7 @@ sync_to_physics = true
 shape = SubResource("RectangleShape2D_wall2")
 
 [node name="Wall3" type="AnimatableBody2D" parent="."]
-position = Vector2(960, 895)
+position = Vector2(960, 835)
 collision_layer = 1
 collision_mask = 0
 physics_material_override = SubResource("PhysicsMaterial_duel")
@@ -62,6 +62,9 @@ sync_to_physics = true
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Wall3"]
 shape = SubResource("RectangleShape2D_wall3")
+
+[node name="ShowcaseLayer" type="CanvasLayer" parent="."]
+layer = 3
 
 [node name="DuelUI" type="CanvasLayer" parent="."]
 layer = 3
@@ -93,21 +96,23 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="FeedBg" type="ColorRect" parent="DuelUI"]
-offset_left = 1040.0
-offset_top = 892.0
-offset_right = 1880.0
-offset_bottom = 1048.0
+offset_left = 560.0
+offset_top = 828.0
+offset_right = 1850.0
+offset_bottom = 1038.0
 mouse_filter = 2
-color = Color(0.02, 0.03, 0.05, 0.62)
+color = Color(0.02, 0.03, 0.05, 0.80)
 
 [node name="Feed" type="RichTextLabel" parent="DuelUI"]
-offset_left = 1052.0
-offset_top = 896.0
-offset_right = 1868.0
-offset_bottom = 1044.0
+offset_left = 572.0
+offset_top = 832.0
+offset_right = 1838.0
+offset_bottom = 1032.0
 mouse_filter = 2
 theme_override_colors/default_color = Color(0.82, 0.86, 0.92, 1)
-theme_override_font_sizes/normal_font_size = 16
+theme_override_constants/line_separation = 1
+theme_override_constants/paragraph_separation = 2
+theme_override_font_sizes/normal_font_size = 20
 bbcode_enabled = true
 scroll_active = false
 
@@ -148,3 +153,81 @@ theme_override_constants/outline_size = 4
 theme_override_font_sizes/font_size = 24
 horizontal_alignment = 1
 autowrap_mode = 3
+
+
+[node name="Showcase" type="Control" parent="DuelUI"]
+visible = false
+z_index = 2
+offset_right = 1920.0
+offset_bottom = 1080.0
+mouse_filter = 2
+
+
+[node name="Cards" type="Control" parent="DuelUI/Showcase"]
+offset_right = 1920.0
+offset_bottom = 1080.0
+mouse_filter = 2
+
+[node name="CardTemplate" type="Control" parent="DuelUI/Showcase"]
+offset_right = 186.0
+offset_bottom = 112.0
+mouse_filter = 2
+
+[node name="Bg" type="ColorRect" parent="DuelUI/Showcase/CardTemplate"]
+offset_right = 186.0
+offset_bottom = 112.0
+mouse_filter = 2
+color = Color(0.035, 0.045, 0.07, 0.86)
+
+[node name="Border" type="ColorRect" parent="DuelUI/Showcase/CardTemplate"]
+offset_left = 1.0
+offset_top = 1.0
+offset_right = 185.0
+offset_bottom = 2.0
+mouse_filter = 2
+color = Color(0.95, 0.8, 0.48, 0.45)
+
+[node name="BorderBottom" type="ColorRect" parent="DuelUI/Showcase/CardTemplate"]
+offset_top = 110.0
+offset_right = 186.0
+offset_bottom = 117.0
+mouse_filter = 2
+color = Color(0.95, 0.8, 0.48, 0.28)
+
+[node name="Role" type="Label" parent="DuelUI/Showcase/CardTemplate"]
+offset_left = 6.0
+offset_top = 6.0
+offset_right = 180.0
+offset_bottom = 26.0
+mouse_filter = 2
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 3
+theme_override_font_sizes/font_size = 13
+horizontal_alignment = 1
+vertical_alignment = 1
+clip_text = true
+
+[node name="Name" type="Label" parent="DuelUI/Showcase/CardTemplate"]
+offset_left = 4.0
+offset_top = 26.0
+offset_right = 182.0
+offset_bottom = 54.0
+mouse_filter = 2
+theme_override_colors/font_outline_color = Color(0.02, 0.02, 0.04, 0.95)
+theme_override_constants/outline_size = 4
+theme_override_font_sizes/font_size = 20
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Stats" type="RichTextLabel" parent="DuelUI/Showcase/CardTemplate"]
+offset_left = 8.0
+offset_top = 55.0
+offset_right = 178.0
+offset_bottom = 108.0
+mouse_filter = 2
+theme_override_colors/default_color = Color(0.8, 0.85, 0.92, 0.95)
+theme_override_constants/line_separation = 1
+theme_override_font_sizes/normal_font_size = 12
+bbcode_enabled = true
+scroll_active = false
+horizontal_alignment = 1

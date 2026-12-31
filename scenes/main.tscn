@@ -89,7 +89,6 @@ glow_normalized = true
 [node name="Main" type="Node2D" unique_id=75082609]
 oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
-"限时" = 3000
 
 [node name="FocusCamera" type="Camera2D" parent="." unique_id=1162072743]
 position = Vector2(960, 540)
@@ -531,15 +530,13 @@ offset_bottom = -30.0
 grow_horizontal = 0
 grow_vertical = 0
 theme_override_colors/default_color = Color(0.78, 0.81, 0.86, 1)
-theme_override_constants/line_separation = 4
-theme_override_constants/paragraph_separation = 6
-theme_override_font_sizes/normal_font_size = 16
+theme_override_constants/line_separation = 2
+theme_override_constants/paragraph_separation = 10
+theme_override_font_sizes/normal_font_size = 20
 bbcode_enabled = true
 scroll_active = false
 scroll_following = true
 shortcut_keys_enabled = false
-threaded = true
-progress_bar_delay = -1
 
 [node name="HBoxContainer" type="HBoxContainer" parent="HudLayer/Hud" unique_id=354288961]
 layout_mode = 1
@@ -884,7 +881,7 @@ horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="TransitionLayer" type="CanvasLayer" parent="." unique_id=901110873]
-layer = 5
+layer = 2
 
 [node name="TransitionDim" type="ColorRect" parent="TransitionLayer" unique_id=357917746]
 unique_name_in_owner = true
@@ -903,8 +900,8 @@ visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_top = 330.0
-offset_bottom = -470.0
+offset_top = 10.0
+offset_bottom = -960.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_colors/font_color = Color(1, 0.88, 0.62, 1)
@@ -921,8 +918,8 @@ visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_top = 480.0
-offset_bottom = -320.0
+offset_top = 122.0
+offset_bottom = -912.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_colors/font_color = Color(0.86, 0.9, 0.96, 0.9)

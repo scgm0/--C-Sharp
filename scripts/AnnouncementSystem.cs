@@ -245,7 +245,9 @@ public partial class AnnouncementMarkerLayer : Node2D {
 			var snapshot = subjects[i];
 			if (snapshot is null || snapshot.InstanceId == 0) continue;
 			// 公告频次很低，直接创建/释放标记，不用对象池，避免复用节点的位置残影。
-			var marker = new AnnouncementMarker();
+			var marker = new AnnouncementMarker {
+				PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off
+			};
 			AddChild(marker);
 			marker.Begin(snapshot);
 			_active.Add(marker);

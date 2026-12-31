@@ -425,6 +425,16 @@ public partial class Ball : RigidBody2D {
 		}
 	}
 
+	/// <summary>决斗场展示/入场期间暂时隐藏榜首身份牌，避免经典卡片/展示布局被遮挡。</summary>
+	public void HideLeaderBadges() {
+		_badge?.SetState(false, 0);
+	}
+
+	/// <summary>展示结束后恢复身份牌显示（由 Main/Main 榜单刷新逻辑重新写入）。</summary>
+	public void RestoreLeaderBadgesAfterShowcase() {
+		UpdateBadge();
+	}
+
 	/// <summary>由 Main 在榜单刷新后设置榜首标识位（1=境界，2=杀戮，4=资质）。禁忌之球不参与榜单与身份牌。</summary>
 	public void SetLeaderBadges(int mask) {
 		if (禁忌) mask = 0;
@@ -820,6 +830,9 @@ public partial class Ball : RigidBody2D {
 		par.Randomness = 0.6f;
 		par.Modulate = particleColor;
 		par.ZIndex = 9;
+		// 物理插值开启时，新建节点入树首帧会沿用默认变换在屏幕原点上绘制；一次性死亡粒子关闭插值，
+		// 避免发射首帧在 (0,0) 闪现一帧白色粒子光斑。
+		par.PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
 		AddSibling(par);
 		par.GlobalPosition = GlobalPosition;
 		par.Emitting = true;

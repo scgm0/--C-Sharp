@@ -58,9 +58,11 @@ internal static class VisualFx {
 
 	public static void Init(Node parent) {
 		Shutdown();
+		// 轻量短命特效池无需物理插值；关闭插值可避免新池化节点/首帧延迟变换在屏幕原点闪现一帧。
 		_root = new Node2D {
 			Name = "VisualFx",
-			ZIndex = 8
+			ZIndex = 8,
+			PhysicsInterpolationMode = Node.PhysicsInterpolationModeEnum.Off
 		};
 		parent.AddChild(_root);
 		_quad = new QuadMesh {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Godot;
 using Timer = Godot.Timer;
 
@@ -9,10 +10,10 @@ public partial class Main : Node2D {
 	private static readonly NodePath ModulateAPath = "modulate:a";
 	private static readonly StringName BlinkName = "闪烁";
 	private const double LogInterval = 0.05;
-	private const int MaxLogEntries = 160;
+	private static readonly Regex LogFontSizeTagRegex = new(@"\[/?font_size(?:=\d+)?\]", RegexOptions.Compiled);
 
 	private readonly Queue<string> _logs = new(64);
-	private readonly Queue<string> _logHistory = new(MaxLogEntries + 1);
+	private bool _logHasEntry;
 	private double _logCooldown;
 	private readonly List<AnnouncementData> _announcementQueue = new(8);
 	private AnnouncementData _currentAnnouncement;
@@ -65,9 +66,12 @@ public partial class Main : Node2D {
 	private const float YearProgressWidth = 318f;
 	private const float IntroSeconds = 4.5f;
 	private const float IntroFadeSeconds = 0.5f;
-	private const float DuelFadeInSeconds = 0.75f;
-	private const float DuelBlackHoldSeconds = 0.35f;
-	private const float DuelFadeOutSeconds = 0.85f;
+	private const float DuelFadeInSeconds = 0.65f;
+	private const float DuelWorldFadeOutSeconds = 0.65f;
+	private const float DuelShowcaseDimAlpha = 0.30f;
+	private const float DuelTitleHoldSeconds = 2.2f;
+	private const float DuelTitleFadeOutSeconds = 0.45f;
+	private const float DuelDimFadeOutSeconds = 0.55f;
 	private const double OpportunityGiftAptitudePercent = 0.05;
 	private const double OpportunityGiftLifePercent = 0.02;
 	private static readonly string[] GuideLines = [
@@ -122,7 +126,8 @@ public partial class Main : Node2D {
 
 		年月 = GetNode<Label>("%年月");
 		日志 = GetNode<RichTextLabel>("%日志");
-		日志.Text = "";
+		日志.Clear();
+		_logHasEntry = false;
 		公告 = GetNode<RichTextLabel>("%公告");
 		境界榜 = GetNode<境界榜>("%境界榜");
 		杀戮榜 = GetNode<杀戮榜>("%杀戮榜");
@@ -183,6 +188,10 @@ public partial class Main : Node2D {
 		GlData.Instance?.Announcement -= OnAnnouncement;
 		GlData.RuinCollapsed -= OnRuinCollapsed;
 		GlData.TabooDied -= OnTabooDied;
+		if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
+			_duelField.ArenaEntered -= OnDuelArenaEntered;
+			_duelField.ShowcaseFinished -= OnDuelShowcaseFinished;
+		}
 		if (_opportunityPoint is not null && GodotObject.IsInstanceValid(_opportunityPoint)) {
 			_opportunityPoint.BodyEntered -= OnOpportunityPointBodyEntered;
 		}
@@ -431,18 +440,15 @@ public partial class Main : Node2D {
 		}
 	}
 
-	/// <summary>追加一条江湖纪事日志并按上限裁剪最旧条目，避免长局无限增长拖慢 RichTextLabel。</summary>
+	/// <summary>
+	/// 增量追加一条江湖纪事日志：不再维护历史队列/重写整段文本（整段裁剪会触发 RichTextLabel 全量重排版，开销远大于追加）。
+	/// 条目之间用单个换行符分隔，段间距由 RichTextLabel 节点自身的 paragraph_separation 控制。
+	/// </summary>
 	private void AppendLogEntry(string entry) {
 		if (日志 is null || string.IsNullOrEmpty(entry)) return;
-		_logHistory.Enqueue(entry);
-		while (_logHistory.Count > MaxLogEntries) _logHistory.Dequeue();
-		// 使用自定义历史队列整体刷新：稳定裁剪头部，避免 rely on paragraph API / AppendText 无限增长。
-		var sb = new System.Text.StringBuilder(4096);
-		foreach (string line in _logHistory) {
-			if (sb.Length > 0) sb.Append('\n');
-			sb.Append(line);
-		}
-		日志.Text = sb.ToString();
+		if (_logHasEntry) 日志.AppendText("\n");
+		_logHasEntry = true;
+		日志.AppendText(entry);
 	}
 
 	private void OnAnnouncement(AnnouncementData data) {
@@ -589,15 +595,15 @@ public partial class Main : Node2D {
 	}
 
 	/// <summary>
-	/// 年满终局转场：先立即停止计时、公告、机缘发球区与出生点演出并冻结大世界，再以黑幕过渡切入决斗场。
-	/// 黑幕完全遮住时完成大世界拆卸与决斗场入场摆位，黑幕淡出显露静止的决斗场，最后解除冻结正式开战。
+	/// 年满终局转场：停止计时、公告、机缘发球区与出生点演出并冻结大世界；隐藏大世界 HUD 后，
+	/// 决斗场标题开始显示的同时，参选小球从中央大战场原位飞出到亮名展示位（大世界与未参战球仍作为背景可见），
+	/// 展示结束后进入入阵阶段：移除大世界、显出决斗场边框与标题，众球飞入席位并正式开战。
 	/// </summary>
-	private async void StartEndSequence() {
+	private void StartEndSequence() {
 		if (_ending) return;
 		_ending = true;
 		_timerNode.Stop();
 		_logs.Clear();
-		_logHistory.Clear();
 		_logCooldown = 0;
 		_announcementQueue.Clear();
 		_currentAnnouncement = null;
@@ -615,6 +621,8 @@ public partial class Main : Node2D {
 
 		// 冻结大世界：参战球、出生点与机缘点全部静止，地图内动画暂停（计时与发球区已在上面停止）。
 		FreezeWorldForTransition();
+		// 标题淡入至展示卡片期间，大地图用渐变动画淡出，避免未参战球/墙体等干扰亮名展示。
+		FadeOutWorldForTransition();
 
 		if (_focusCamera is not null) {
 			_focusCamera.Position = ArenaCenter;
@@ -623,7 +631,28 @@ public partial class Main : Node2D {
 			_focusWasActive = false;
 		}
 
-		// 黑幕淡入（若场景缺少转场节点则直接切换）。
+		// 标题开始显示时只隐藏大世界 HUD（保留 FPS 层）；中央大战场留作选人飞出展示的背景。
+		if (GetNodeOrNull<CanvasLayer>("HudLayer") is CanvasLayer hudLayer) hudLayer.Visible = false;
+		if (GetNodeOrNull<CanvasLayer>("CanvasLayer2") is CanvasLayer canvasLayer2) canvasLayer2.Visible = false;
+
+		var duelScene = GD.Load<PackedScene>("res://scenes/决斗场.tscn");
+		if (duelScene is null) return;
+		_duelField = duelScene.Instantiate<决斗场>();
+		if (_duelField is null) return;
+		AddChild(_duelField);
+		_duelField.ArenaEntered += OnDuelArenaEntered;
+		_duelField.ShowcaseFinished += OnDuelShowcaseFinished;
+		// 选人并把参战球按大世界原位搬入决斗场待飞；大世界与未参战球暂留为背景，入阵时再移除。
+		_duelField.Start(地图, _gameplayRoot, deferBattle: true);
+
+		// 标题淡入与参战球从中央大战场飞出（BeginEntry -> ShowcaseReveal）同时开始。
+		StartTransitionTitle();
+		if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
+			_duelField.BeginEntry();
+		}
+	}
+
+	private void StartTransitionTitle() {
 		if (_transitionDim is not null) {
 			_transitionDim.Visible = true;
 			_transitionDim.Modulate = new Color(1f, 1f, 1f, 0f);
@@ -639,53 +668,77 @@ public partial class Main : Node2D {
 			tweenIn.SetParallel(true);
 			tweenIn.SetTrans(Tween.TransitionType.Sine);
 			tweenIn.SetEase(Tween.EaseType.InOut);
-			tweenIn.TweenProperty(_transitionDim, "modulate:a", 1.0, DuelFadeInSeconds);
+			tweenIn.TweenProperty(_transitionDim, "modulate:a", DuelShowcaseDimAlpha, DuelFadeInSeconds);
 			if (_transitionTitle is not null) tweenIn.TweenProperty(_transitionTitle, "modulate:a", 1.0, DuelFadeInSeconds);
 			if (_transitionSubtitle is not null) tweenIn.TweenProperty(_transitionSubtitle, "modulate:a", 1.0, DuelFadeInSeconds);
-			await ToSignal(tweenIn, "finished");
-			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
 		}
-
-		// 黑幕全黑时切换：隐藏大世界 HUD（年月、公告、三榜、日志、机缘发球区等），创建决斗场并摆好参赛球（保持冻结待战）。
-		if (GetNodeOrNull<CanvasLayer>("HudLayer") is CanvasLayer hudLayer) hudLayer.Visible = false;
-		if (GetNodeOrNull<CanvasLayer>("CanvasLayer2") is CanvasLayer canvasLayer2) canvasLayer2.Visible = false;
-
-		var duelScene = GD.Load<PackedScene>("res://scenes/决斗场.tscn");
-		if (duelScene is null) return;
-		_duelField = duelScene.Instantiate<决斗场>();
-		if (_duelField is null) return;
-		AddChild(_duelField);
-		_duelField.Start(地图, _gameplayRoot, deferBattle: true);
-
-		// 黑幕短暂停留展示入场标题；随后黑幕淡出显露决斗场，同时参战球自场外依次飞入各自席位。
-		bool entryStarted = false;
-		if (_transitionDim is not null) {
-			if (DuelBlackHoldSeconds > 0f) {
-				await ToSignal(GetTree().CreateTimer(DuelBlackHoldSeconds), "timeout");
-				if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
-			}
-			var tweenOut = CreateTween();
-			tweenOut.SetParallel(true);
-			tweenOut.SetTrans(Tween.TransitionType.Sine);
-			tweenOut.SetEase(Tween.EaseType.InOut);
-			tweenOut.TweenProperty(_transitionDim, "modulate:a", 0.0, DuelFadeOutSeconds);
-			if (_transitionTitle is not null) tweenOut.TweenProperty(_transitionTitle, "modulate:a", 0.0, DuelFadeOutSeconds * 0.65f);
-			if (_transitionSubtitle is not null) tweenOut.TweenProperty(_transitionSubtitle, "modulate:a", 0.0, DuelFadeOutSeconds * 0.65f);
-			if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
-				_duelField.BeginEntry();
-				entryStarted = true;
-			}
-			await ToSignal(tweenOut, "finished");
-			if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
-			_transitionDim.Visible = false;
-			if (_transitionTitle is not null) _transitionTitle.Visible = false;
-			if (_transitionSubtitle is not null) _transitionSubtitle.Visible = false;
+		if (_transitionTitle is not null || _transitionSubtitle is not null) {
+			FadeOutTransitionTitleAfterHold();
 		}
+	}
 
-		// 无黑幕兜底：直接开始入场动画（若已开始则不再重复）。
-		if (!entryStarted && _duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
-			_duelField.BeginEntry();
+	/// <summary>亮名展示期间标题停留片刻后淡出，为进入决斗场顶部小标题让位。</summary>
+	private async void FadeOutTransitionTitleAfterHold() {
+		await ToSignal(GetTree().CreateTimer(DuelFadeInSeconds + DuelTitleHoldSeconds), "timeout");
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
+		if (_duelField is null || !GodotObject.IsInstanceValid(_duelField) || _duelField.ArenaVisible) {
+			HideTransitionTitle();
+			return;
 		}
+		var tweenOut = CreateTween();
+		tweenOut.SetParallel(true);
+		tweenOut.SetTrans(Tween.TransitionType.Sine);
+		tweenOut.SetEase(Tween.EaseType.InOut);
+		if (_transitionTitle is not null && GodotObject.IsInstanceValid(_transitionTitle)) {
+			tweenOut.TweenProperty(_transitionTitle, "modulate:a", 0.0, DuelTitleFadeOutSeconds);
+		}
+		if (_transitionSubtitle is not null && GodotObject.IsInstanceValid(_transitionSubtitle)) {
+			tweenOut.TweenProperty(_transitionSubtitle, "modulate:a", 0.0, DuelTitleFadeOutSeconds);
+		}
+		await ToSignal(tweenOut, "finished");
+		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
+		HideTransitionTitle();
+	}
+
+	private void HideTransitionTitle() {
+		if (_transitionTitle is not null && GodotObject.IsInstanceValid(_transitionTitle)) _transitionTitle.Visible = false;
+		if (_transitionSubtitle is not null && GodotObject.IsInstanceValid(_transitionSubtitle)) _transitionSubtitle.Visible = false;
+	}
+
+	/// <summary>亮名展示结束、即将飞入决斗场时恢复参战球榜首身份牌（榜单已冻结，保持与展示前一致）。</summary>
+	private void OnDuelShowcaseFinished() {
+		if (_duelField is null || !GodotObject.IsInstanceValid(_duelField)) return;
+		var fighters = _duelField.Fighters;
+		for (int i = 0; i < fighters.Count; i++) fighters[i].RestoreLeaderBadgesAfterShowcase();
+	}
+
+	/// <summary>决斗场进入入阵阶段（大世界卸下、场地边框与标题显露）：收尾标题，将转场暗幕淡出至零。</summary>
+	private void OnDuelArenaEntered() {
+		if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
+			_duelField.ArenaEntered -= OnDuelArenaEntered;
+			_duelField.ShowcaseFinished -= OnDuelShowcaseFinished;
+		}
+		HideTransitionTitle();
+		if (_transitionDim is null || !GodotObject.IsInstanceValid(_transitionDim)) return;
+		var fade = CreateTween();
+		fade.TweenProperty(_transitionDim, "modulate:a", 0.0, DuelDimFadeOutSeconds);
+		fade.TweenCallback(Callable.From(() => {
+			if (_transitionDim is not null && GodotObject.IsInstanceValid(_transitionDim)) _transitionDim.Visible = false;
+		}));
+	}
+
+	/// <summary>标题淡入、参战球飞出展示时让仍留在中央的大地图（未参战球、墙体、禁地、传承等）渐隐，不直接硬切。</summary>
+	private void FadeOutWorldForTransition() {
+		if (_gameplayRoot is null || !GodotObject.IsInstanceValid(_gameplayRoot)) return;
+		_gameplayRoot.Modulate = Colors.White;
+		_gameplayRoot.Visible = true;
+		var fade = CreateTween();
+		fade.SetTrans(Tween.TransitionType.Sine);
+		fade.SetEase(Tween.EaseType.InOut);
+		fade.TweenProperty(_gameplayRoot, "modulate:a", 0.0, DuelWorldFadeOutSeconds);
+		fade.TweenCallback(Callable.From(() => {
+			if (_gameplayRoot is not null && GodotObject.IsInstanceValid(_gameplayRoot)) _gameplayRoot.Visible = false;
+		}));
 	}
 
 	/// <summary>年满转场开始时冻结大世界：停止球运动与地图动画，避免黑幕淡入期间世界继续变化。</summary>
@@ -893,8 +946,8 @@ public partial class Main : Node2D {
 
 	private void OnSingletonsOnLog(string text, bool announcement = false) {
 		if (_ending || string.IsNullOrEmpty(text)) return;
-		// 统一日志字号：右侧纪事正文为 16 号，将公告高亮用的 21 号映射为 18 号，避免同屏字号突兀。
-		string normalized = text.Replace("[font_size=21]", "[font_size=18]");
+		// 统一日志字号：右侧江湖纪事全部采用节点自身字号（20 号），移除硬编码的 font_size 开闭标签，仅保留颜色等样式。
+		string normalized = LogFontSizeTagRegex.Replace(text, "");
 		_logs.Enqueue($"{年}年{月}月：{normalized}");
 	}
 }
