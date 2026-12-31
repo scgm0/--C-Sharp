@@ -4,7 +4,7 @@ namespace 球武道.scripts;
 
 /// <summary>
 /// 禁地（传承倒计时归零后由传承转化而来，或出生即禁地）：
-/// 独立场景/脚本，四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、限制攻击并损耗生命；
+/// 独立场景/脚本，四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、获得半数遗泽攻击并损耗生命；
 /// 若闯入但未陨落则禁地覆灭（发出「禁地覆灭」公告并通知机缘发球区投球，携带遗泽快照决定小球初始属性）；
 /// 若武者被吸死则禁地吞噬精魄成长（阵营色混入、成长值++、引力与粒子增强），首次血祭宣告「禁地出世」；
 /// 成长圆满后化形为灰色禁忌之球降世（「禁忌降世」）。
@@ -226,12 +226,7 @@ public partial class 禁地 : Area2D {
 		if (!willBeConsumed) {
 			if (SafeValue(属性.资质) != 0.0) ball.应用属性(设定.属性名.资质, SafeValue(属性.资质) * 0.5);
 			if (SafeValue(属性.修为) != 0.0) ball.应用属性(设定.属性名.修为, SafeValue(属性.修为) * 0.5);
-		}
-		if (SafeValue(属性.攻击) > 0.0) {
-			// 原始规则：遗泽伤害作为上限，将闯入者伤害重设为不高于该值（而不是继续叠加）。
-			float cappedAttack = Mathf.Min((float)SafeValue(属性.攻击), (float)(ball.攻击 * (1.0 + (int)ball.境界 * 0.1)));
-			double attackDelta = cappedAttack - ball.攻击;
-			if (attackDelta != 0.0) ball.应用属性(设定.属性名.攻击, attackDelta);
+			if (SafeValue(属性.攻击) != 0.0) ball.应用属性(设定.属性名.攻击, SafeValue(属性.攻击) * 0.15);
 		}
 		if (lifePenalty != 0f) ball.应用属性(设定.属性名.生命, -lifePenalty);
 
