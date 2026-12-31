@@ -720,6 +720,7 @@ private:
 		video_bytes_ = 0;
 		audio_eof_ = false;
 		audio_samples_seq_ = 0;
+		deferred_audio_.clear();
 	}
 
 	bool EnsureHeader(std::string &error) {
@@ -747,6 +748,14 @@ private:
 			return false;
 		}
 		header_written_ = true;
+		// 文件头写入前不可能安全地调用 av_interleaved_write_frame —— libavformat 的
+		// 各流 FFFrac priv_pts 由 avformat_write_header() 内部 init_pts() 初始化，
+		// 未初始化时 den=0，frac_add() 会除以 0（SIGFPE）。
+		// 低帧率（<47fps，每视频帧音频样本 > 1024）时首帧音频就会先于首个视频 AU
+		// 产生 AAC 包，因此这些包必须延迟到文件头写入之后再送出。
+		if (!DrainDeferredAudio(error)) {
+			return false;
+		}
 		return true;
 	}
 
@@ -953,6 +962,19 @@ private:
 			}
 			audio_pkt_->stream_index = audio_stream_->index;
 			av_packet_rescale_ts(audio_pkt_, aac_ctx_->time_base, audio_stream_->time_base);
+			if (!header_written_ || !deferred_audio_.empty()) {
+				// 文件头尚未写入（或仍有更早的延迟音频包）：按顺序缓存，
+				// 等 EnsureHeader() 写完文件头后再统一写出。
+				DeferredAudioPacket deferred;
+				deferred.data.assign(audio_pkt_->data, audio_pkt_->data + audio_pkt_->size);
+				deferred.pts = audio_pkt_->pts;
+				deferred.dts = audio_pkt_->dts;
+				deferred.duration = audio_pkt_->duration;
+				deferred.flags = audio_pkt_->flags;
+				deferred_audio_.push_back(std::move(deferred));
+				av_packet_unref(audio_pkt_);
+				continue;
+			}
 			ret = av_interleaved_write_frame(out_ctx_, audio_pkt_);
 			av_packet_unref(audio_pkt_);
 			if (ret < 0) {
@@ -960,6 +982,37 @@ private:
 				return false;
 			}
 		}
+	}
+
+	bool DrainDeferredAudio(std::string &error) {
+		for (const DeferredAudioPacket &deferred : deferred_audio_) {
+			AVPacket *pkt = av_packet_alloc();
+			if (!pkt) {
+				error = "av_packet_alloc(audio) failed";
+				return false;
+			}
+			if (av_new_packet(pkt, static_cast<int>(deferred.data.size())) < 0) {
+				av_packet_free(&pkt);
+				error = "av_new_packet(audio) failed";
+				return false;
+			}
+			std::memcpy(pkt->data, deferred.data.data(), deferred.data.size());
+			pkt->stream_index = audio_stream_->index;
+			pkt->pts = deferred.pts;
+			pkt->dts = deferred.dts;
+			pkt->duration = deferred.duration;
+			pkt->flags = deferred.flags;
+			int ret = av_interleaved_write_frame(out_ctx_, pkt);
+			av_packet_free(&pkt);
+			if (ret < 0) {
+				char buf[256] = {};
+				av_strerror(ret, buf, sizeof(buf));
+				error = std::string("av_interleaved_write_frame(deferred audio) failed: ") + buf;
+				return false;
+			}
+		}
+		deferred_audio_.clear();
+		return true;
 	}
 
 	static bool FindStartCode(const std::vector<uint8_t> &buf, size_t from, size_t &off, size_t &len) {
@@ -998,7 +1051,15 @@ private:
 	std::vector<uint8_t> nal_buffer_;
 	std::vector<std::vector<uint8_t>> current_au_nals_;
 	std::vector<uint8_t> param_extradata_;
+	struct DeferredAudioPacket {
+		std::vector<uint8_t> data;
+		int64_t pts = 0;
+		int64_t dts = 0;
+		int64_t duration = 0;
+		int flags = 0;
+	};
 	std::vector<uint8_t> audio_pending_;
+	std::vector<DeferredAudioPacket> deferred_audio_;
 	size_t audio_pending_frames_ = 0;
 	int64_t video_pts_ = 0;
 	uint64_t audio_samples_fed_ = 0;

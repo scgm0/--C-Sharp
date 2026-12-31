@@ -40,6 +40,7 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 - 色彩：帧由扩展按 BT.709 有限范围（16..235 / 16..240）直接转换，再通过 `setparams` 把 BT.709 primaries/transfer/matrix/range 写入帧，容器与码流元数据完整；RGB 回退路径使用 `scale`（accurate_rnd/full_chroma_int）后接 `setparams`。SDK 的 ABGR 输入把 RGB→YUV 交给 NVENC 内部完成（VUI 设 BT.709；输出仍为 HEVC Main10 `yuv420p10le` / BT.709 tv）。
 - 音频 AAC 192 kb/s；恒定帧率。
 - `_write_end` 等待写线程收尾（NVENC EOS、封装器写尾部索引）、关闭管道并输出统计；SDK 模式日志为 `(libavformat mux)`，`mux=` 统计内嵌封装器 Open+Finish 的耗时（通常几十毫秒内）；非 SDK 模式仍由 FFmpeg 子进程完成封装。
+- 帧率：按 `--fixed-fps` 支持任意帧率（24/25/30/40/50/60 等均已验证）。内嵌封装器的文件头延后到首个视频 AU 参数集就绪后再写；在文件头写入前产生的 AAC 包会先缓存在 `deferred_audio_`，`EnsureHeader()` 写完 `avformat_write_header()` 后再按顺序送出——否则低帧率（每视频帧音频样本 > 1024，即 fps < 47）时首帧音频会先于文件头写入，libavformat 的 `FFStream.priv_pts` 尚未初始化（den=0），`frac_add()` 除零会触发 SIGFPE 崩溃。
 
 ## 项目设置
 
@@ -108,6 +109,8 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 ## 实测
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
+
+- **低帧率修复（`--fixed-fps < 50` 录制崩溃）**：此前 `--fixed-fps 24/25/30/40` 会在首帧音频包触发 `av_interleaved_write_frame` 时因 `FFStream.priv_pts.den=0` 除零 SIGFPE（EXIT=136、0 字节输出）；现已缓存文件头之前的音频包到 `deferred_audio_` 并在文件头写入后送出。修复后 `--fixed-fps 30/40/60`（每段 3 s，90/120/180 帧）均正常：HEVC Main 10 / hvc1 / yuv420p10le / 1920×1080 / BT.709 tv / 30/1、40/1、60/1 帧率与帧数正确，AAC 48 kHz 立体声 142 帧 / 3.008 s；editor 二进制 `--fixed-fps 30` 60 帧同样正确；`--fixed-fps 30` MKV（P010）也正常。
 
 - **第四轮：NVENC 空间 AQ 开关（`gd_movie_writer/aq`）+ ABGR/P010 判断修复（release 导出包 1800 帧，HEVC Main10 `p6 q16 maxrate=12000k`，Dummy 音频）**：
   - 默认（ABGR 直供，`aq=1`）：9.137 s wall（197.0 fps，328% 实时），`conv=0.000046`、`encode=4.32`（`copy=1.29`、`encode_picture=2.96`、`drain=0.038`）、`feed_a=0.49`、`main_queue_wait=3.12`、`worker_pipe_write=4.85`；文件 36.9 MB（视频 9.66 Mb/s）。
