@@ -1037,6 +1037,13 @@ private:
 		std::vector<uint8_t> rgba; // 预分配输出缓冲：SDK 模式为 P010/NV12 半平面，其它模式为平面 YUV/RGB
 		std::vector<int16_t> audio; // 预分配音频缓冲：每帧立体声 int16 样本
 		std::vector<uint8_t> scratch; // 2x2/双线性缩放时的 RGB 中间缓冲，跨帧复用
+		// 零拷贝直供（NVENC ABGR 输入）：直接持有源 RGBA8 的 PackedByteArray 引用，
+		// 主线程不做转换，写线程按 src_stride 读源像素送进 NVENC。
+		PackedByteArray source_bytes;
+		uint8_t *direct_ptr = nullptr;
+		size_t direct_bytes = 0;
+		size_t direct_stride = 0;
+		bool direct_abgr = false;
 		uint8_t *video_data = nullptr;
 		size_t video_size = 0;
 	};
@@ -1077,6 +1084,9 @@ private:
 	bool use_hevc10_ = false;
 	bool sdk_mode_ = false;
 	bool sdk_hevc_ = false;
+	// 尝试让 NVENC 直接接受 RGBA8（ABGR 输入）以省掉主线程 RGB→YUV 转换；失败回退 P010/NV12。
+	bool sdk_try_abgr_ = false;
+	bool sdk_abgr_active_ = false;
 	bool sdk_initialized_ = false;
 	int max_bitrate_kbps_ = 12000;
 	NvencSdkEncoder *sdk_encoder_ = nullptr;
@@ -1174,6 +1184,8 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	sdk_feed_audio_usec_ = 0;
 	sdk_muxer_opened_ = false;
 	encoded_packet_.clear();
+	sdk_abgr_active_ = false;
+	sdk_try_abgr_ = false;
 	if (sdk_encoder_ != nullptr) {
 		delete sdk_encoder_;
 		sdk_encoder_ = nullptr;
@@ -1312,6 +1324,10 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		use_yuv_ = true;
 		use_yuv444_ = false;
 		use_hevc10_ = sdk_hevc_;
+		// 默认尝试 ABGR 直供（NVENC 内部做 RGB→YUV，省掉主线程转换与 P010 拷贝）；
+		// GDFF_NV_INPUT=p010 可强制使用旧的 P010/NV12 输入做对比。
+		const char *input_env = std::getenv("GDFF_NV_INPUT");
+		sdk_try_abgr_ = !(input_env && std::string(input_env) == "p010");
 	} else {
 		sdk_mode_ = false;
 		bool use_444 = false;
@@ -1367,6 +1383,11 @@ void GDFFmpegMovieWriter::_init_frame_pool(size_t p_video_bytes) {
 		frame_pool_[i].rgba.resize(p_video_bytes);
 		frame_pool_[i].video_data = frame_pool_[i].rgba.data();
 		frame_pool_[i].video_size = 0;
+		frame_pool_[i].direct_ptr = nullptr;
+		frame_pool_[i].direct_bytes = 0;
+		frame_pool_[i].direct_stride = 0;
+		frame_pool_[i].direct_abgr = false;
+		frame_pool_[i].source_bytes = PackedByteArray();
 		frame_pool_[i].audio.resize(audio_ints_per_frame_);
 		free_slots_.push_back(i);
 	}
@@ -1394,7 +1415,7 @@ Error GDFFmpegMovieWriter::_start_sdk_mux() {
 
 	const std::string size_str = std::to_string(movie_width_) + "x" + std::to_string(movie_height_);
 	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ +
-			" | encoder=" + encoder_name_ + " mode=nvenc_sdk preset=" + sdk_preset_ + " q=" + qstr_ + " pix_fmt=" + (sdk_hevc_ ? "p010le" : "nv12") +
+			" | encoder=" + encoder_name_ + " mode=nvenc_sdk preset=" + sdk_preset_ + " q=" + qstr_ + " pix_fmt=" + std::string(sdk_try_abgr_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12")) +
 			" maxrate=" + maxrate_str_ + " (libavformat mux)").c_str()));
 	return OK;
 }
@@ -1788,6 +1809,12 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 	FramePacket &packet = frame_pool_[slot_index];
 	uint8_t *out = packet.rgba.data();
 	packet.video_size = 0;
+	// 释放上一帧遗留的源引用（若为直供帧），并清除直供标记
+	packet.source_bytes = PackedByteArray();
+	packet.direct_ptr = nullptr;
+	packet.direct_bytes = 0;
+	packet.direct_stride = 0;
+	packet.direct_abgr = false;
 	const auto conv_begin = std::chrono::steady_clock::now();
 
 	// 按电影宽高比居中裁剪（与 MovieWriter 基类规则一致）。
@@ -1854,8 +1881,19 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 
 	if (crop_w == movie_width_ && crop_h == movie_height_) {
 		if (use_yuv_) {
-			convert_rgba(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
-			packet.video_size = _video_buffer_bytes();
+			if (sdk_mode_ && sdk_try_abgr_ && direct_rgba) {
+				// 零拷贝直供：不转换，把源 PackedByteArray 的引用（线程安全的引用计数共享）
+				// 传给写线程，由 NVENC 的 ABGR 输入格式在编码器内部做 RGB→YUV。
+				packet.source_bytes = bytes;
+				packet.direct_ptr = const_cast<uint8_t *>(src + static_cast<size_t>(crop_y) * static_cast<size_t>(src_w) * 4 + static_cast<size_t>(crop_x) * 4);
+				packet.direct_bytes = static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 4;
+				packet.direct_stride = static_cast<size_t>(src_w) * 4;
+				packet.direct_abgr = true;
+				packet.video_size = 0;
+			} else {
+				convert_rgba(src, src_w, crop_x, crop_y, movie_width_, movie_height_, out);
+				packet.video_size = _video_buffer_bytes();
+			}
 		} else if (source_format == Image::FORMAT_RGB8) {
 			const size_t row_bytes = static_cast<size_t>(movie_width_) * 3;
 			const size_t src_stride = static_cast<size_t>(src_w) * 3;
@@ -2112,7 +2150,17 @@ void GDFFmpegMovieWriter::_writer_loop() {
 				sdk_encoder_ = new NvencSdkEncoder();
 				std::string sdk_err;
 				const int sdk_q = atoi(qstr_.c_str());
-				if (!sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err)) {
+				const NvencSdkEncoder::InputFormat input_fmt = sdk_try_abgr_ ? NvencSdkEncoder::InputFormat::Abgr : NvencSdkEncoder::InputFormat::Auto;
+				const bool abgr_requested = sdk_try_abgr_;
+				bool init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, input_fmt);
+				sdk_abgr_active_ = init_ok && sdk_encoder_->UsesAbgrInput();
+				if (!init_ok && abgr_requested) {
+					// ABGR 输入在当前驱动/参数组合不可用时回退旧 P010/NV12 行为。
+					sdk_err.clear();
+					init_ok = sdk_encoder_->Initialize(sdk_hevc_, static_cast<uint32_t>(movie_width_), static_cast<uint32_t>(movie_height_), fps_, sdk_preset_, "vbr", sdk_q, static_cast<uint32_t>(max_bitrate_kbps_), sdk_err, NvencSdkEncoder::InputFormat::Auto);
+					sdk_abgr_active_ = false;
+				}
+				if (!init_ok) {
 					delete sdk_encoder_;
 					sdk_encoder_ = nullptr;
 					std::lock_guard<std::mutex> lock(mutex_);
@@ -2122,7 +2170,7 @@ void GDFFmpegMovieWriter::_writer_loop() {
 				}
 				sdk_initialized_ = true;
 				const char *tune_env = std::getenv("GDFF_NV_TUNING");
-				const std::string init_msg = std::string("[GDFFmpegMovie] NVENC SDK initialized: codec=") + (sdk_hevc_ ? "hevc" : "h264") + " preset=" + sdk_preset_ + " rc=vbr q=" + qstr_ + " maxrate=" + maxrate_str_ + (tune_env ? (std::string(" tuning=") + tune_env) : std::string());
+				const std::string init_msg = std::string("[GDFFmpegMovie] NVENC SDK initialized: codec=") + (sdk_hevc_ ? "hevc" : "h264") + " preset=" + sdk_preset_ + " rc=vbr q=" + qstr_ + " maxrate=" + maxrate_str_ + " input=" + (sdk_abgr_active_ ? "abgr8" : (sdk_hevc_ ? "p010le" : "nv12le")) + (tune_env ? (std::string(" tuning=") + tune_env) : std::string());
 				UtilityFunctions::print(String::utf8(init_msg.c_str()));
 			}
 		}
@@ -2135,11 +2183,17 @@ void GDFFmpegMovieWriter::_writer_loop() {
 				ok = false;
 				err = "NVENC SDK encoder is not initialized";
 			} else {
-				// 主线程已把帧直接转换为 P010/NV12 半平面，写线程直接送入 NVENC。
-				const uint8_t *src_data = packet.rgba.data();
-				const size_t src_bytes = packet.rgba.size();
+				// ABGR 直供：主线程未做转换，直接把源 RGBA8 引用按 stride 送进 NVENC；
+				// 其余情况（P010/NV12 半平面或缩放后的中间 RGB24）照旧走 rgba 缓冲。
 				const auto enc_begin = std::chrono::steady_clock::now();
-				const bool encoded_ok = sdk_encoder_->Encode(src_data, src_bytes, encoded_packet_);
+				bool encoded_ok = false;
+				if (packet.direct_abgr && sdk_abgr_active_ && packet.direct_ptr != nullptr) {
+					encoded_ok = sdk_encoder_->Encode(packet.direct_ptr, packet.direct_bytes, encoded_packet_, packet.direct_stride);
+				} else {
+					const uint8_t *src_data = packet.rgba.data();
+					const size_t src_bytes = packet.video_size > 0 ? packet.video_size : packet.rgba.size();
+					encoded_ok = sdk_encoder_->Encode(src_data, src_bytes, encoded_packet_);
+				}
 				const auto enc_end = std::chrono::steady_clock::now();
 				sdk_encode_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(enc_end - enc_begin).count();
 				if (!encoded_ok) {

@@ -11,14 +11,25 @@ bool nvenc_sdk_is_available();
 
 class NvencSdkEncoder {
 public:
+	// 输入格式。Auto 保持旧行为：HEVC 用 P010、H.264 用 NV12。
+	// Abgr：让 NVENC 直接接受 RGBA8 源像素（内存布局与 Godot 的 RGBA8 一致，
+	// NV_ENC_BUFFER_FORMAT_ABGR），RGB→YUV 转换由 GPU 编码器内部完成。
+	enum class InputFormat {
+		Auto,
+		Abgr,
+	};
 	// preset: p4/p5/p6/p7；rate_mode: "vbr" 或 "cqp"；
 	// quality: VBR 的 targetQuality 或 CQP 的 QP；max_bitrate_kbps 仅 VBR 生效。
 	bool Initialize(bool hevc, uint32_t width, uint32_t height, uint32_t fps,
 			const std::string &preset, const std::string &rate_mode,
-			int quality, uint32_t max_bitrate_kbps, std::string &error);
-	// 输入：半平面 NV12（8bit，W*H*3/2 字节）或 P010（10bit，W*H*3 字节）。
+			int quality, uint32_t max_bitrate_kbps, std::string &error,
+			InputFormat input_format = InputFormat::Auto);
+	// 输入：半平面 NV12（8bit，W*H*3/2 字节）、P010（10bit，W*H*3 字节），
+	// 或 InputFormat::Abgr 时的 RGBA8（W*H*4 字节，行紧密排列或 stride=p_stride）。
 	// 输出：当前帧编码出的 Annex B 码流（可能为空，正常无延迟时每帧一包）。
-	bool Encode(const uint8_t *semiplanar, size_t bytes, std::vector<uint8_t> &out_packet);
+	bool Encode(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out_packet, size_t stride = 0);
+	// 输入格式是否为 ABGR（RGBA8 源像素直供）。
+	bool UsesAbgrInput() const;
 	// 冲刷编码器（EOS）。
 	bool Finish(std::vector<uint8_t> &out_packet);
 	void Destroy();

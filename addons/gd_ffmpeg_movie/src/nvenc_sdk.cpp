@@ -95,8 +95,13 @@ struct NvencSdkEncoder::Impl {
 	uint64_t prof_drain_ns = 0;
 	uint64_t prof_frames = 0;
 	NV_ENC_BUFFER_FORMAT format = NV_ENC_BUFFER_FORMAT_NV12;
-	// 2 帧在飞 + 1 帧当前填充只需 3 个槽位；从 4 减到 3 可减少 6MB 工作集，
-	// 让输入缓冲更容易留在 L3 缓存中（1080p P010 每帧 6.2MB）。
+	// 是否让 NVENC 直接接受 RGBA8 源像素（ABGR 输入格式，RGB→YUV 在编码器内部完成）。
+	bool abgr_input = false;
+	// 输入格式实际使用的像素/行字节数与总字节数（随 ABGR/P010/NV12 变化）。
+	size_t input_row_bytes = 0;
+	size_t input_buffer_bytes = 0;
+	// 2 帧在飞 + 1 帧当前填充只需 3 个槽位；从 4 减到 3 可减少工作集，
+	// 让输入缓冲更容易留在 L3 缓存中。
 	static constexpr int kBufferCount = 3;
 	NV_ENC_INPUT_PTR input_buffers[kBufferCount] = {};
 	NV_ENC_OUTPUT_PTR bitstream_buffers[kBufferCount] = {};
@@ -160,7 +165,7 @@ struct NvencSdkEncoder::Impl {
 
 	bool init_internal(bool p_hevc, uint32_t w, uint32_t h, uint32_t p_fps,
 			const std::string &preset, const std::string &rate_mode,
-			int quality, uint32_t max_bitrate_kbps, std::string &error) {
+			int quality, uint32_t max_bitrate_kbps, bool p_abgr_input, std::string &error) {
 		if (w < 64 || h < 64 || (w & 1) || (h & 1)) {
 			error = "NVENC requires even dimensions of at least 64x64";
 			return false;
@@ -175,6 +180,13 @@ struct NvencSdkEncoder::Impl {
 		fps = p_fps;
 		gop = fps * 2;
 		hevc = p_hevc;
+		abgr_input = p_abgr_input;
+		if (abgr_input) {
+			const char *forced = std::getenv("GDFF_NV_INPUT");
+			if (forced && std::string(forced) == "p010") {
+				abgr_input = false;
+			}
+		}
 		if (!load_libs(error)) {
 			return false;
 		}
@@ -314,11 +326,12 @@ struct NvencSdkEncoder::Impl {
 		}
 
 		if (hevc) {
-			format = NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
+			// ABGR8 输入：RGBA8 源像素直接交给 NVENC（其内部做 RGB→YUV 转换后编码 Main10）。
+			format = abgr_input ? NV_ENC_BUFFER_FORMAT_ABGR : NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
 			config.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
 			NV_ENC_CONFIG_HEVC &hc = config.encodeCodecConfig.hevcConfig;
 			hc.chromaFormatIDC = 1;
-			hc.inputBitDepth = NV_ENC_BIT_DEPTH_10;
+			hc.inputBitDepth = abgr_input ? NV_ENC_BIT_DEPTH_8 : NV_ENC_BIT_DEPTH_10;
 			hc.outputBitDepth = NV_ENC_BIT_DEPTH_10;
 			hc.idrPeriod = gop;
 			hc.repeatSPSPPS = 1;
@@ -332,7 +345,7 @@ struct NvencSdkEncoder::Impl {
 			hc.hevcVUIParameters.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
 			hc.hevcVUIParameters.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
 		} else {
-			format = NV_ENC_BUFFER_FORMAT_NV12;
+			format = abgr_input ? NV_ENC_BUFFER_FORMAT_ABGR : NV_ENC_BUFFER_FORMAT_NV12;
 			config.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
 			NV_ENC_CONFIG_H264 &hc = config.encodeCodecConfig.h264Config;
 			hc.chromaFormatIDC = 1;
@@ -364,6 +377,21 @@ struct NvencSdkEncoder::Impl {
 		init_params.enablePTD = 1;
 		init_params.encodeConfig = &config;
 		init_params.tuningInfo = tuning_info;
+		if (abgr_input) {
+			// 让 NVENC 在内部把 RGB 转 YUV 时按 BT.709 limited range 处理，与旧 P010 路径一致。
+			// 该字段位于公共 config 结构中；不支持时驱动会忽略。
+			if (hevc) {
+				config.encodeCodecConfig.hevcConfig.hevcVUIParameters.videoFormat = (NV_ENC_VUI_VIDEO_FORMAT)1;
+			} else {
+				config.encodeCodecConfig.h264Config.h264VUIParameters.videoFormat = (NV_ENC_VUI_VIDEO_FORMAT)1;
+			}
+		}
+		size_t in_row_bytes = abgr_input ? static_cast<size_t>(width) * 4 : static_cast<size_t>(width) * (hevc ? 2 : 1);
+		input_row_bytes = in_row_bytes;
+		input_buffer_bytes = abgr_input ? in_row_bytes * height : (hevc ? in_row_bytes * height * 3 / 2 : in_row_bytes * height * 3 / 2);
+		if (!hevc && !abgr_input) {
+			input_buffer_bytes = static_cast<size_t>(width) * height * 3 / 2;
+		}
 		st = api.nvEncInitializeEncoder(session, &init_params);
 		if (st != NV_ENC_SUCCESS) {
 			const char *msg = api.nvEncGetLastErrorString ? api.nvEncGetLastErrorString(session) : nullptr;
@@ -416,15 +444,17 @@ struct NvencSdkEncoder::Impl {
 	}
 
 	// 流水线：最多保持 2 帧在飞（submit 当前帧后取回上一帧），让 CPU 填充/提交与 GPU 编码重叠。
-	// 由于采用 4 个输入/输出缓冲槽位环形复用，in-flight 帧的槽位不会被覆盖。
+	// 由于采用 3 个输入/输出缓冲槽位环形复用，in-flight 帧的槽位不会被覆盖。
 	int inflight_count = 0;
 	int inflight_oldest = 0;
-	bool encode_internal(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out) {
+	bool encode_internal(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out, size_t data_stride) {
 		out.clear();
 		const auto t0 = std::chrono::steady_clock::now();
-		const size_t row_bytes = static_cast<size_t>(width) * (hevc ? 2 : 1);
-		const size_t expected = hevc ? static_cast<size_t>(width) * height * 3 : static_cast<size_t>(width) * height * 3 / 2;
-		if (bytes != expected) {
+		const size_t row_bytes = input_row_bytes;
+		const size_t src_stride = data_stride > 0 ? data_stride : row_bytes;
+		// 允许 bytes 大于/等于实际所需（例如源 stride 大于行宽时传入整个源缓冲大小）。
+		const size_t expected = abgr_input ? static_cast<size_t>(width) * height * 4 : (hevc ? static_cast<size_t>(width) * height * 3 : static_cast<size_t>(width) * height * 3 / 2);
+		if (bytes < expected || src_stride < row_bytes) {
 			return false;
 		}
 		NV_ENC_LOCK_INPUT_BUFFER lock_input{};
@@ -441,7 +471,16 @@ struct NvencSdkEncoder::Impl {
 			api.nvEncUnlockInputBuffer(session, input_buffers[next_index]);
 			return false;
 		}
-		if (pitch == row_bytes) {
+		if (abgr_input) {
+			// 输入是 RGBA8 源像素，按行拷进 NVENC 的 ABGR 输入缓冲；pitch==row_bytes 时整块一次拷贝。
+			if (pitch == row_bytes && src_stride == row_bytes) {
+				memcpy(dst, data, row_bytes * height);
+			} else {
+				for (uint32_t y = 0; y < height; y++) {
+					memcpy(dst + static_cast<size_t>(y) * pitch, data + static_cast<size_t>(y) * src_stride, row_bytes);
+				}
+			}
+		} else if (pitch == row_bytes) {
 			// 常见的紧密排列（1080p 下 pitch == row_bytes）：Y/UV 两段各一次大块拷贝，
 			// 避免 1620 次逐行 memcpy（memcpy 调用本身 + 小尺寸分支开销）。
 			const size_t y_bytes = row_bytes * height;
@@ -529,22 +568,28 @@ NvencSdkEncoder::~NvencSdkEncoder() {
 
 bool NvencSdkEncoder::Initialize(bool hevc, uint32_t width, uint32_t height, uint32_t fps,
 		const std::string &preset, const std::string &rate_mode,
-		int quality, uint32_t max_bitrate_kbps, std::string &error) {
+		int quality, uint32_t max_bitrate_kbps, std::string &error,
+		InputFormat input_format) {
 	Destroy();
 	error.clear();
-	bool ok = impl_->init_internal(hevc, width, height, fps, preset, rate_mode, quality, max_bitrate_kbps, error);
+	const bool want_abgr = input_format == InputFormat::Abgr && std::getenv("GDFF_NV_INPUT") == nullptr;
+	bool ok = impl_->init_internal(hevc, width, height, fps, preset, rate_mode, quality, max_bitrate_kbps, want_abgr, error);
 	if (!ok) {
 		Destroy();
 	}
 	return ok;
 }
 
-bool NvencSdkEncoder::Encode(const uint8_t *semiplanar, size_t bytes, std::vector<uint8_t> &out_packet) {
+bool NvencSdkEncoder::Encode(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out_packet, size_t stride) {
 	out_packet.clear();
 	if (!impl_->initialized) {
 		return false;
 	}
-	return impl_->encode_internal(semiplanar, bytes, out_packet);
+	return impl_->encode_internal(data, bytes, out_packet, stride);
+}
+
+bool NvencSdkEncoder::UsesAbgrInput() const {
+	return impl_ != nullptr && impl_->initialized && impl_->abgr_input;
 }
 
 bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {

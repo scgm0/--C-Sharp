@@ -700,7 +700,7 @@ index 7f917d84c6..d0dea4eb52 100644
  	static void set_extensions_hint();
  
 diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
-index bec3d31d9f..be02aee911 100644
+index bec3d31d9f..8d1114c0fe 100644
 --- a/servers/rendering/rendering_device.cpp
 +++ b/servers/rendering/rendering_device.cpp
 @@ -28,6 +28,10 @@
@@ -721,7 +721,7 @@ index bec3d31d9f..be02aee911 100644
 -	thread_local PackedByteArray packed_byte_array;
 +	// 下载结果使用轮换缓冲：异步读回的数据交给主线程后，上一帧的缓冲可能仍被引用，
 +	// 复用同一个 PackedByteArray 会在下一次 ptrw() 时触发 CowData 整块写时复制（1080p 每帧 8MB+）。
-+	static constexpr int kDownloadBufferRing = 4;
++	static constexpr int kDownloadBufferRing = 32;
 +	thread_local PackedByteArray packed_byte_arrays[kDownloadBufferRing];
 +	thread_local int next_download_buffer = 0;
 +

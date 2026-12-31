@@ -25,7 +25,8 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
     - `pipe:0`：原始视频帧；偶数尺寸默认送 `yuv420p`（`chroma="444"` 时送 `yuv444p`；HEVC 10-bit 路径直接送 `yuv420p10le`），奇数尺寸/不支持 YUV 时送 `rgb24`。
     - `pipe:3`：48 kHz 立体声 `s16le` 音频，每帧一块（由引擎 dummy 音频驱动混音）。
 - `_write_frame` 接受任意视口尺寸并归一化到电影尺寸：同尺寸直接拷贝/转 YUV；2 倍尺寸走 2×2 均值缩小；其他尺寸居中裁剪后双线性缩放。源像素通过 `PackedByteArray::ptr()` 零拷贝读取（不再复制 8.29 MB/帧），转换输出写入预分配槽位池中的帧槽位；主线程最多等队列空出（队列上限 8 帧），写线程编码/封装与主线程转换并行，不因视口尺寸变化丢帧。
-- AVX2 的 P010（HEVC）转换对大尺寸对齐帧默认使用非临时存储（`movntdq`，避免 6.2 MB 输出触发写分配；480p 以下/非 16 字节对齐路径回退普通存储），可用 `GDFF_CONV_NT=0` 关闭对比；NVENC 侧输入缓冲从 4 降到 3（2 帧在飞 + 1 帧填充）以缩小工作集。
+- **ABGR 直供（默认）**：SDK 模式下同尺寸的 RGBA8 帧不再在主线程做 RGB→YUV，而是把源 `PackedByteArray` 的引用（线程安全引用计数共享，不复制像素）随槽位传给写线程，由 `NvencSdkEncoder` 以 `NV_ENC_BUFFER_FORMAT_ABGR`（RGBA8 字节序）输入，RGB→YUV 转换与 Main10 编码都在 NVENC 内部完成；写线程只做 `src_stride` 感知的输入缓冲拷贝（1080p 为一次 8.29 MB 大块 memcpy，`encode` 约 4.2 ms/帧）。初始化失败会自动回退旧 P010/NV12 输入；`GDFF_NV_INPUT=p010` 可强制旧路径对比，`GDFF_NV_PROF=1` 可看 `abgr8/p010le` 与各步骤耗时。ABGR 输出码流与旧路径一致（HEVC Main10 `yuv420p10le` / `hvc1` / BT.709 tv），非直供（源 2×2 缩小或双线性缩放后仍是 RGB24，走原 P010/NV12 转换路径）。
+- AVX2 的 P010（HEVC）转换对大尺寸对齐帧默认使用非临时存储（`movntdq`，避免 6.2 MB 输出触发写分配；480p 以下/非 16 字节对齐路径回退普通存储），可用 `GDFF_CONV_NT=0` 关闭对比；NVENC 侧输入缓冲从 4 降到 3（2 帧在飞 + 1 帧填充）以缩小工作集（ABGR 直供时拷贝量约为 P010 路径的两倍但省掉主线程转换，适合并发带宽紧张的场景）。
 - 音频 AAC 编码默认使用 FFmpeg 自带配置；可用环境变量 `GDFF_AAC_CODER=fast` 或 `GDFF_AAC_NMR_SPEED=0..4` 试用更快但质量略低的编码（实测 1800 帧 `feed_a` 约 0.64 → 0.32 ms/帧）。
 - 诊断：`GDFF_NV_PROF=1` 时写线程退出会输出 NVENC 各步骤耗时（`lock_input / copy / unlock_input / encode_picture / drain_lockbs` 每帧均值），`GDFF_NV_TUNING=ll|ull|uhq`、`GDFF_NV_AQ`、`GDFF_NV_AQ_STRENGTH`、`GDFF_NV_TEMPAQ`、`GDFF_NV_MULTIPASS` 为 NVENC 调参实验变量。
 - 编码：
@@ -89,7 +90,7 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
   - GL/headless 等不支持异步读回的环境走原同步路径。
 - `main/main.cpp`：退出迭代时调用 `movie_writer->flush_frames()`，趁视口仍然存在写出最后几帧；不强制切换渲染线程模式，普通运行和电影录制都保留项目设置的 `thread_model`。
 - `servers/rendering/rendering_device.cpp`（`_stall_for_frame`）：
-  - 异步读回的 `PackedByteArray` 改用 4 个轮换缓冲（原来单个 `thread_local` 缓冲在 `ptrw()` 时因上一帧仍被主线程引用而触发 CowData 整块写时复制，1080p 每帧约 8.3 MB 额外 memcpy）；
+  - 异步读回的 `PackedByteArray` 改用 32 个轮换缓冲（原来单个 `thread_local` 缓冲在 `ptrw()` 时因上一帧仍被主线程引用而触发 CowData 整块写时复制，1080p 每帧约 8.3 MB 额外 memcpy；扩展的 ABGR 直供会在 10 个槽位池中跨线程持有源引用多帧，32 个轮换缓冲覆盖 10 个槽位池与在途延迟，避免复用仍被跨线程持有的缓冲）；
   - 纹理下载的行拷贝直接使用下载 staging 块已持有的持久映射 `StagingBufferBlock::data_ptr`（按 `driver_id` 查找），不再对 510 个 region 逐个 `buffer_map/buffer_unmap`；
   - 行拷贝（RGBA8 1080p 每帧 30×17 个 64×64 region、每行 256 字节）在行宽/步长/地址 16 字节对齐且行宽 ≥64 字节时改用手写 SSE2 非临时写（`_mm_stream_si128` + `_mm_sfence`），避免走 glibc `memcpy` 的中尺寸分支（此前渲染线程约 71% 用户态样本耗在这里）；其他格式/尺寸仍走逐行 `memcpy`。
 - 完整 diff 见 `engine_async_readback.patch`（含 `main/main.cpp`、`movie_writer.cpp/.h`、`rendering_device.cpp` 四个文件）；编辑器二进制为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.editor.dev.x86_64.llvm.mono`，release 模板为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.template_release.x86_64.llvm.mono`。
@@ -105,6 +106,13 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 ## 实测
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
+
+- **第三轮：ABGR 直供 + 引擎读回轮换缓冲 32（默认路径；release 导出包 1800 帧，`GDFF_NV_PROF=1`）**：
+  - 默认 ABGR：9.11 s wall（197.5 fps，329% 实时），36.7 MB，`conv=0.00002 ms/帧`、`main_copy=0.004 ms/帧`、`main_queue_wait=3.15–4.0`（主/渲染线程等写线程）、`worker_pipe_write=4.77`、`encode=4.22`（`copy=1.29`、`encode_picture=2.86`）、`feed_a=0.51`；`CPU render 0.44 ms/帧`、`Encoding 3.22`。ffprobe：HEVC Main 10 / hvc1 / yuv420p10le / 1920×1080 / BT.709 tv / 60/1 / 1800 帧 / 30.000 s；AAC LC 48 kHz 立体声 1408 帧 / 30.016 s。
+  - 同条件对比旧路径（`GDFF_NV_INPUT=p010`）：8.94 s（201.3 fps），`conv=2.51`、`encode=3.83`（`copy=1.52`、`encode_picture=2.20`）、`feed_a=0.65`。→ ABGR 把主线程转换清零（`conv 2.5→0.00002 ms/帧`），但写线程的输入拷贝翻倍到 8.29 MB/帧（`encode 3.8→4.2 ms`），端到端与 P010 路径持平略低（187–205 fps 区间噪声内，写线程成为唯一瓶颈）；价值在于 CPU 占用/内存流量分布（主线程/渲染线程空出，`CPU render` 0.44 ms/帧）。
+  - 读回轮换缓冲 32：用 memprof 验证 ABGR 路径下渲染线程不再出现 8.29 MB CowData 写时复制（环 4 时 900 帧约 7.4 GB、环 32 时无该桶，COW 降到 0.4 次/帧引擎其它）。
+  - 零拷贝（NVENC 直接读 CUDA pinned/设备内存）已验证可行但未接入：`cuMemHostAlloc(DEVICEMAP|PORTABLE)` + `cuMemHostGetDevicePointer` 能注册 `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`（`pitch=W*4`），但无流水线单帧 `nvEncLockBitstream` 等待使速度仅 ~118 fps；设备内存 `cuMemAllocPitch` 注册可行但 H2D（PCIe gen1 x16）同步拷贝 1.2–1.8 ms/帧，收益被抵消。
+  - `GDFF_NV_SKIP_COPY` 仅用于实验（已从发布代码移除）。
 
 - **录制性能第二轮优化后（引擎 `_stall_for_frame` 轮换缓冲/持久映射/SSE2 非临时写行拷贝 + AVX2 非临时写 P010 直出 + NVENC 3 缓冲 + 紧密排列输入单块拷贝 + 内嵌 libavformat/AAC）**：
   - 不开录制（`--fixed-fps 60 --disable-vsync --print-fps --audio-driver Dummy`，导出包）：约 541 fps（1.84 mspf）。
