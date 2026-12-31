@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -86,9 +87,19 @@ struct NvencSdkEncoder::Impl {
 	uint32_t fps = 0;
 	uint32_t gop = 0;
 	bool hevc = false;
+	bool prof = false;
+	uint64_t prof_lock_ns = 0;
+	uint64_t prof_copy_ns = 0;
+	uint64_t prof_unlock_ns = 0;
+	uint64_t prof_pic_ns = 0;
+	uint64_t prof_drain_ns = 0;
+	uint64_t prof_frames = 0;
 	NV_ENC_BUFFER_FORMAT format = NV_ENC_BUFFER_FORMAT_NV12;
-	NV_ENC_INPUT_PTR input_buffers[4] = {};
-	NV_ENC_OUTPUT_PTR bitstream_buffers[4] = {};
+	// 2 帧在飞 + 1 帧当前填充只需 3 个槽位；从 4 减到 3 可减少 6MB 工作集，
+	// 让输入缓冲更容易留在 L3 缓存中（1080p P010 每帧 6.2MB）。
+	static constexpr int kBufferCount = 3;
+	NV_ENC_INPUT_PTR input_buffers[kBufferCount] = {};
+	NV_ENC_OUTPUT_PTR bitstream_buffers[kBufferCount] = {};
 	uint32_t next_index = 0;
 	uint64_t timestamp = 0;
 	bool initialized = false;
@@ -130,7 +141,7 @@ struct NvencSdkEncoder::Impl {
 		if (!api_ready) {
 			return;
 		}
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < kBufferCount; i++) {
 			if (input_buffers[i] && api.nvEncDestroyInputBuffer) {
 				api.nvEncDestroyInputBuffer(session, input_buffers[i]);
 				input_buffers[i] = nullptr;
@@ -160,6 +171,7 @@ struct NvencSdkEncoder::Impl {
 		}
 		width = w;
 		height = h;
+		prof = std::getenv("GDFF_NV_PROF") != nullptr;
 		fps = p_fps;
 		gop = fps * 2;
 		hevc = p_hevc;
@@ -359,7 +371,7 @@ struct NvencSdkEncoder::Impl {
 					(msg ? std::string(": ") + msg : std::string());
 			return false;
 		}
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < kBufferCount; i++) {
 			NV_ENC_CREATE_INPUT_BUFFER create_input{};
 			create_input.version = NV_ENC_CREATE_INPUT_BUFFER_VER;
 			create_input.width = width;
@@ -409,6 +421,7 @@ struct NvencSdkEncoder::Impl {
 	int inflight_oldest = 0;
 	bool encode_internal(const uint8_t *data, size_t bytes, std::vector<uint8_t> &out) {
 		out.clear();
+		const auto t0 = std::chrono::steady_clock::now();
 		const size_t row_bytes = static_cast<size_t>(width) * (hevc ? 2 : 1);
 		const size_t expected = hevc ? static_cast<size_t>(width) * height * 3 : static_cast<size_t>(width) * height * 3 / 2;
 		if (bytes != expected) {
@@ -421,24 +434,35 @@ struct NvencSdkEncoder::Impl {
 		if (st != NV_ENC_SUCCESS) {
 			return false;
 		}
+		const auto t1 = std::chrono::steady_clock::now();
 		uint8_t *dst = static_cast<uint8_t *>(lock_input.bufferDataPtr);
 		const uint32_t pitch = lock_input.pitch;
 		if (!dst || pitch < row_bytes) {
 			api.nvEncUnlockInputBuffer(session, input_buffers[next_index]);
 			return false;
 		}
-		for (uint32_t y = 0; y < height; y++) {
-			memcpy(dst + static_cast<size_t>(y) * pitch, data + static_cast<size_t>(y) * row_bytes, row_bytes);
+		if (pitch == row_bytes) {
+			// 常见的紧密排列（1080p 下 pitch == row_bytes）：Y/UV 两段各一次大块拷贝，
+			// 避免 1620 次逐行 memcpy（memcpy 调用本身 + 小尺寸分支开销）。
+			const size_t y_bytes = row_bytes * height;
+			memcpy(dst, data, y_bytes);
+			memcpy(dst + y_bytes, data + y_bytes, y_bytes / 2);
+		} else {
+			for (uint32_t y = 0; y < height; y++) {
+				memcpy(dst + static_cast<size_t>(y) * pitch, data + static_cast<size_t>(y) * row_bytes, row_bytes);
+			}
+			dst += static_cast<size_t>(pitch) * height;
+			const uint8_t *uv_src = data + row_bytes * height;
+			for (uint32_t y = 0; y < height / 2; y++) {
+				memcpy(dst + static_cast<size_t>(y) * pitch, uv_src + static_cast<size_t>(y) * row_bytes, row_bytes);
+			}
 		}
-		dst += static_cast<size_t>(pitch) * height;
-		const uint8_t *uv_src = data + row_bytes * height;
-		for (uint32_t y = 0; y < height / 2; y++) {
-			memcpy(dst + static_cast<size_t>(y) * pitch, uv_src + static_cast<size_t>(y) * row_bytes, row_bytes);
-		}
+		const auto t2 = std::chrono::steady_clock::now();
 		st = api.nvEncUnlockInputBuffer(session, input_buffers[next_index]);
 		if (st != NV_ENC_SUCCESS) {
 			return false;
 		}
+		const auto t3 = std::chrono::steady_clock::now();
 
 		NV_ENC_PIC_PARAMS pic{};
 		pic.version = NV_ENC_PIC_PARAMS_VER;
@@ -453,11 +477,12 @@ struct NvencSdkEncoder::Impl {
 		pic.frameIdx = static_cast<uint32_t>(timestamp);
 		timestamp++;
 		st = api.nvEncEncodePicture(session, &pic);
+		const auto t4 = std::chrono::steady_clock::now();
 		if (st != NV_ENC_SUCCESS && st != NV_ENC_ERR_NEED_MORE_INPUT) {
 			return false;
 		}
 		const int submitted_index = next_index;
-		next_index = (next_index + 1) % 4;
+		next_index = (next_index + 1) % kBufferCount;
 		if (st == NV_ENC_SUCCESS) {
 			if (inflight_count == 0) {
 				inflight_oldest = submitted_index;
@@ -468,9 +493,21 @@ struct NvencSdkEncoder::Impl {
 				if (!drain_slot(inflight_oldest, out)) {
 					return false;
 				}
-				inflight_oldest = (inflight_oldest + 1) % 4;
+				inflight_oldest = (inflight_oldest + 1) % kBufferCount;
 				inflight_count--;
 			}
+		}
+		const auto t5 = std::chrono::steady_clock::now();
+		if (prof && prof_frames == 1) {
+			std::fprintf(stderr, "[NVENC prof] pitch=%u row_bytes=%zu\n", pitch, row_bytes);
+		}
+		if (prof) {
+			prof_lock_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+			prof_copy_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count();
+			prof_unlock_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count();
+			prof_pic_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t4 - t3).count();
+			prof_drain_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(t5 - t4).count();
+			prof_frames++;
 		}
 		return true;
 	}
@@ -527,7 +564,7 @@ bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
 		if (!impl_->drain_slot(impl_->inflight_oldest, out_packet)) {
 			return false;
 		}
-		impl_->inflight_oldest = (impl_->inflight_oldest + 1) % 4;
+		impl_->inflight_oldest = (impl_->inflight_oldest + 1) % Impl::kBufferCount;
 		impl_->inflight_count--;
 	}
 	return true;
@@ -536,6 +573,11 @@ bool NvencSdkEncoder::Finish(std::vector<uint8_t> &out_packet) {
 void NvencSdkEncoder::Destroy() {
 	if (!impl_) {
 		return;
+	}
+	if (impl_->prof && impl_->prof_frames > 0 && std::getenv("GDFF_NV_PROF")) {
+		const double n = static_cast<double>(impl_->prof_frames);
+		std::fprintf(stderr, "[NVENC prof] frames=%.0f lock_input=%.3f ms copy=%.3f ms unlock_input=%.3f ms encode_picture=%.3f ms drain_lockbs=%.3f ms (per frame)\n",
+				n, impl_->prof_lock_ns / 1e6 / n, impl_->prof_copy_ns / 1e6 / n, impl_->prof_unlock_ns / 1e6 / n, impl_->prof_pic_ns / 1e6 / n, impl_->prof_drain_ns / 1e6 / n);
 	}
 	if (impl_->ctx) {
 		impl_->release_nvenc_resources();

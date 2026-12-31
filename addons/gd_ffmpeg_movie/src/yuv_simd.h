@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
@@ -347,6 +348,16 @@ __attribute__((target("avx2"))) inline __m256i avx2_y_range(const __m256i lo, co
 	return _mm256_add_epi32(v, c_round);
 }
 
+inline bool conv_nt_enabled() {
+	// 非临时写（streaming store）避免写出 6.22MB P010 时触发写分配读缓存行（额外 6.22MB 读流量），
+	// 在录制三线程并发、内存带宽受限时减少总内存流量。可用 GDFF_CONV_NT=0 关闭。
+	static const bool enabled = []() {
+		const char *v = std::getenv("GDFF_CONV_NT");
+		return v == nullptr || v[0] != '0';
+	}();
+	return enabled;
+}
+
 template <int MODE>
 __attribute__((target("avx2"))) inline void rgba_avx2(const uint8_t *src, int src_w, int crop_x, int crop_y, int w, int h, uint8_t *dst) {
 	static_assert(MODE >= 0 && MODE <= 3, "invalid mode");
@@ -375,6 +386,9 @@ __attribute__((target("avx2"))) inline void rgba_avx2(const uint8_t *src, int sr
 	const size_t half_h = static_cast<size_t>(h) / 2;
 	uint8_t *yp = dst;
 	uint8_t *uv_base = dst + y_bytes;
+	// P010 且输出按 16 字节对齐（w%8==0 时行距/行内偏移均对齐）、大尺寸时可用非临时写，
+	// 避免写出 6.22MB P010 时触发写分配读缓存行（额外 6.22MB 读流量）。
+	const bool nt = (MODE == 3) && conv_nt_enabled() && ((reinterpret_cast<uintptr_t>(dst) & 15) == 0) && w >= 640 && h >= 360;
 
 	for (int y = 0; y < h; y += 2) {
 		const uint8_t *row0 = src + static_cast<size_t>(crop_y + y) * src_stride + static_cast<size_t>(crop_x) * 4;
@@ -403,8 +417,13 @@ __attribute__((target("avx2"))) inline void rgba_avx2(const uint8_t *src, int sr
 			if (MODE == 3) {
 				y0_16 = _mm_slli_epi16(y0_16, 6);
 				y1_16 = _mm_slli_epi16(y1_16, 6);
-				_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow0 + static_cast<size_t>(x) * 2), y0_16);
-				_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow1 + static_cast<size_t>(x) * 2), y1_16);
+				if (nt) {
+					_mm_stream_si128(reinterpret_cast<__m128i *>(yrow0 + static_cast<size_t>(x) * 2), y0_16);
+					_mm_stream_si128(reinterpret_cast<__m128i *>(yrow1 + static_cast<size_t>(x) * 2), y1_16);
+				} else {
+					_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow0 + static_cast<size_t>(x) * 2), y0_16);
+					_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow1 + static_cast<size_t>(x) * 2), y1_16);
+				}
 			} else if (MODE == 1) {
 				_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow0 + static_cast<size_t>(x) * 2), y0_16);
 				_mm_storeu_si128(reinterpret_cast<__m128i *>(yrow1 + static_cast<size_t>(x) * 2), y1_16);
@@ -440,7 +459,11 @@ __attribute__((target("avx2"))) inline void rgba_avx2(const uint8_t *src, int sr
 			if (MODE == 3) {
 				uv16 = _mm_slli_epi16(uv16, 6);
 				uint8_t *uvrow = uv_base + static_cast<size_t>(y / 2) * w * 2;
-				_mm_storeu_si128(reinterpret_cast<__m128i *>(uvrow + static_cast<size_t>(x) * 2), uv16);
+				if (nt) {
+					_mm_stream_si128(reinterpret_cast<__m128i *>(uvrow + static_cast<size_t>(x) * 2), uv16);
+				} else {
+					_mm_storeu_si128(reinterpret_cast<__m128i *>(uvrow + static_cast<size_t>(x) * 2), uv16);
+				}
 			} else if (MODE == 2) {
 				uint8_t *uvrow = uv_base + static_cast<size_t>(y / 2) * w;
 				__m128i uvb = _mm_packus_epi16(uv16, uv16);
@@ -465,6 +488,9 @@ __attribute__((target("avx2"))) inline void rgba_avx2(const uint8_t *src, int sr
 				}
 			}
 		}
+	}
+	if (nt) {
+		_mm_sfence();
 	}
 }
 

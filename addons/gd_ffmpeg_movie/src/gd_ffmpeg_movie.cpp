@@ -530,6 +530,15 @@ public:
 		if (out_ctx_->oformat->flags & AVFMT_GLOBALHEADER) {
 			aac_ctx_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 		}
+		// 可选调参（默认保持 FFmpeg 自带的 nmr 编码器与最高质量设置）。
+		// 实测 aac_coder=fast 可把写线程 AAC 编码耗时大致减半，aac_nmr_speed=0..4 次之。
+		// 可在录制时通过环境变量试用，例如 GDFF_AAC_CODER=fast 或 GDFF_AAC_NMR_SPEED=4。
+		if (const char *aac_coder_env = std::getenv("GDFF_AAC_CODER")) {
+			av_opt_set(aac_ctx_->priv_data, "aac_coder", aac_coder_env, 0);
+		}
+		if (const char *aac_nmr_env = std::getenv("GDFF_AAC_NMR_SPEED")) {
+			av_opt_set(aac_ctx_->priv_data, "aac_nmr_speed", aac_nmr_env, 0);
+		}
 		ret = avcodec_open2(aac_ctx_, aenc, nullptr);
 		if (ret < 0) {
 			char buf[256] = {};

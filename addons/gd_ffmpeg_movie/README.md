@@ -12,8 +12,9 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 - `src/yuv_simd.h`：RGB(A)8 → YUV420 转换（SSE2/AVX2 加速；SDK 模式直接输出 P010/NV12 半平面）
 - `thirdparty/ffnvcodec/`：NVIDIA 官方 MIT 许可头文件（`nvEncodeAPI.h` 13.1、`dynlink_cuda.h`）
 - `build.sh`：重编脚本
-- `bin/gdmoviewriter.linux.template_debug.x86_64.so`：预编译库
-- `engine_async_readback.patch`：引擎异步读回补丁（含独立渲染线程支持）
+- `bin/gdmoviewriter.linux.template_debug.x86_64.so`：预编译库（debug；编辑器加载）
+- `bin/gdmoviewriter.linux.template_release.x86_64.so`：预编译库（release；导出包用）
+- `engine_async_readback.patch`：引擎异步读回补丁（含独立渲染线程支持与 `_stall_for_frame` 优化）
 
 ## 工作方式
 
@@ -24,6 +25,9 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
     - `pipe:0`：原始视频帧；偶数尺寸默认送 `yuv420p`（`chroma="444"` 时送 `yuv444p`；HEVC 10-bit 路径直接送 `yuv420p10le`），奇数尺寸/不支持 YUV 时送 `rgb24`。
     - `pipe:3`：48 kHz 立体声 `s16le` 音频，每帧一块（由引擎 dummy 音频驱动混音）。
 - `_write_frame` 接受任意视口尺寸并归一化到电影尺寸：同尺寸直接拷贝/转 YUV；2 倍尺寸走 2×2 均值缩小；其他尺寸居中裁剪后双线性缩放。源像素通过 `PackedByteArray::ptr()` 零拷贝读取（不再复制 8.29 MB/帧），转换输出写入预分配槽位池中的帧槽位；主线程最多等队列空出（队列上限 8 帧），写线程编码/封装与主线程转换并行，不因视口尺寸变化丢帧。
+- AVX2 的 P010（HEVC）转换对大尺寸对齐帧默认使用非临时存储（`movntdq`，避免 6.2 MB 输出触发写分配；480p 以下/非 16 字节对齐路径回退普通存储），可用 `GDFF_CONV_NT=0` 关闭对比；NVENC 侧输入缓冲从 4 降到 3（2 帧在飞 + 1 帧填充）以缩小工作集。
+- 音频 AAC 编码默认使用 FFmpeg 自带配置；可用环境变量 `GDFF_AAC_CODER=fast` 或 `GDFF_AAC_NMR_SPEED=0..4` 试用更快但质量略低的编码（实测 1800 帧 `feed_a` 约 0.64 → 0.32 ms/帧）。
+- 诊断：`GDFF_NV_PROF=1` 时写线程退出会输出 NVENC 各步骤耗时（`lock_input / copy / unlock_input / encode_picture / drain_lockbs` 每帧均值），`GDFF_NV_TUNING=ll|ull|uhq`、`GDFF_NV_AQ`、`GDFF_NV_AQ_STRENGTH`、`GDFF_NV_TEMPAQ`、`GDFF_NV_MULTIPASS` 为 NVENC 调参实验变量。
 - 编码：
   - `auto`（默认）：SDK 可用时等价于 `hevc_nvenc`（直连 NVENC SDK，HEVC Main10）；SDK 不可用时等价于 `hevc_qsv`；再不可用回退 `libx264`。
   - `hevc_qsv`（显式或 auto 回退）：`-preset veryfast -global_quality <q> -maxrate -bufsize`，输出 `p010le` 的 HEVC Main 10（容器内 `yuv420p10le`，mp4 加 `hvc1`）；FFmpeg 自动把输入 `yuv420p10le` 转为 QSV 所需硬件帧。
@@ -84,13 +88,37 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
   - 独立渲染线程（`thread_model=2`，PR 126034）：通过 `RenderingServer::call_on_render_thread()` 把读回请求排在当前帧 `_draw` 之后，由渲染线程查询视口、提交 `texture_get_data_async()`；完成数据经互斥队列回主线程与音频配对。视口测量、格式检测和读回都不在主线程调用同步 getter，退出时由渲染线程冲刷剩余 GPU 拷贝，因此不再出现每帧 `RenderingServer synchronizations` 警告。
   - GL/headless 等不支持异步读回的环境走原同步路径。
 - `main/main.cpp`：退出迭代时调用 `movie_writer->flush_frames()`，趁视口仍然存在写出最后几帧；不强制切换渲染线程模式，普通运行和电影录制都保留项目设置的 `thread_model`。
-- 完整 diff 见 `engine_async_readback.patch`；编辑器二进制为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.editor.dev.x86_64.llvm.mono`，可用 `/home/scgm/GodotBuild/build_mvl.sh` 第 1 行重编。
+- `servers/rendering/rendering_device.cpp`（`_stall_for_frame`）：
+  - 异步读回的 `PackedByteArray` 改用 4 个轮换缓冲（原来单个 `thread_local` 缓冲在 `ptrw()` 时因上一帧仍被主线程引用而触发 CowData 整块写时复制，1080p 每帧约 8.3 MB 额外 memcpy）；
+  - 纹理下载的行拷贝直接使用下载 staging 块已持有的持久映射 `StagingBufferBlock::data_ptr`（按 `driver_id` 查找），不再对 510 个 region 逐个 `buffer_map/buffer_unmap`；
+  - 行拷贝（RGBA8 1080p 每帧 30×17 个 64×64 region、每行 256 字节）在行宽/步长/地址 16 字节对齐且行宽 ≥64 字节时改用手写 SSE2 非临时写（`_mm_stream_si128` + `_mm_sfence`），避免走 glibc `memcpy` 的中尺寸分支（此前渲染线程约 71% 用户态样本耗在这里）；其他格式/尺寸仍走逐行 `memcpy`。
+- 完整 diff 见 `engine_async_readback.patch`（含 `main/main.cpp`、`movie_writer.cpp/.h`、`rendering_device.cpp` 四个文件）；编辑器二进制为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.editor.dev.x86_64.llvm.mono`，release 模板为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.template_release.x86_64.llvm.mono`。
+- 重编引擎（增量；参数需与 `.scons_env.json` 一致）：
+  ```bash
+  cd /home/scgm/GodotBuild/godot
+  # release 模板（导出用；编译后拷到 export/球武道 C Sharps.x86_64）
+  scons platform=linuxbsd target=template_release module_mono_enabled=yes linker=mold lto=thin optimize=speed use_llvm=yes scu_build=yes production=yes fast_unsafe=yes disable_path_overrides=yes disable_xr=yes speechd=yes static_cpp=yes tests=no debug_symbols=no accesskit=no -j7
+  # editor（编辑器/命令行 --path 运行用）
+  scons platform=linuxbsd target=editor linker=mold lto=thin optimize=none use_llvm=yes scu_build=yes scu_limit=0 module_mono_enabled=yes production=yes dev_build=yes disable_path_overrides=yes accesskit=no speechd=yes disable_xr=yes warnings=all werror=no debug_symbols=no tests=no custom_modules= -j7
+  ```
 
 ## 实测
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
 
-- 默认 `auto`（本机为直连 SDK `hevc_nvenc`，HEVC Main 10，`q=16`，`maxrate=12000k`，`preset p6`，内嵌 libavformat 封装、P010 直出、槽位池复用）：
+- **录制性能第二轮优化后（引擎 `_stall_for_frame` 轮换缓冲/持久映射/SSE2 非临时写行拷贝 + AVX2 非临时写 P010 直出 + NVENC 3 缓冲 + 紧密排列输入单块拷贝 + 内嵌 libavformat/AAC）**：
+  - 不开录制（`--fixed-fps 60 --disable-vsync --print-fps --audio-driver Dummy`，导出包）：约 541 fps（1.84 mspf）。
+  - 导出包（release 模板）1800 帧（30 s）：多次 8.92–9.17 s wall（196–202 fps，315–338% 实时；最好 201.8 fps / 8.919 s），文件 41.8–41.8 MB（约 10.8 Mb/s），`main_copy=2.42–2.67 ms/帧`、`conv=2.41–2.66`、`main_queue_wait=0.19–0.26`、`max_queue=8`、`worker_pipe_write=4.21–4.46`、`mux=2.4–2.8 ms`、`data=0.0005`、`encode=3.57–3.68`、`feed_v=0.044`、`feed_a=0.59–0.74`；Godot 日志 `CPU render 0.49 ms/帧`、`GPU render 0.43`、`Encoding 2.69`。ffprobe：HEVC Main 10 / yuv420p10le / hvc1 / 1920×1080 / BT.709 tv / r/avg_frame_rate=60/1 / nb_frames=1800 / duration=30.000 s；AAC LC 48 kHz 立体声 1408 帧 / 30.016 s。
+  - 对比（同一引擎补丁后、未加 AVX2 NT/NVENC fastpath 前，b13 记录）：1800 帧约 10.0–11.1 s（162–179 fps），`conv=3.2–3.5`、`encode=4.0–4.4`；900 帧 168–173 fps。更早（第二轮优化启动前的初始状态）1800 帧 12.2–13.4 s（135–147 fps，editor）与 11.65 s（154.5 fps，导出包）。
+  - 6000 帧（100 s）连续录制：33.02 s wall（181.7 fps，302.9% 实时），文件 134.3 MB，`conv=2.42`、`encode=3.99`、`feed_a=0.66`，无卡死。
+  - editor 二进制 900 帧：5.75 s（156.5 fps），`conv=1.55`、`encode=3.67`、`feed_a=0.52`；ffprobe 900 帧 / 15.000 s 正确（editor 与导出包 conv 读数波动/差异原因未完全查清；端到端以导出包更快）。
+  - NVENC 耗时细分（`GDFF_NV_PROF=1`，900 帧导出包）：`lock_input=0.002 ms`、`copy=1.66 ms`（3 缓冲；此前 4 缓冲 1.95 ms、逐行 copy 约 2.0+）、`unlock_input=0.056 ms`、`encode_picture=1.98 ms`（Linux 同步模式不可异步，`enableEncodeAsync=1` 在该平台不支持）、`drain_lockbs=0.045 ms`；同时 `encode` 合计约 3.75 ms/帧。
+  - AVX2 P010 转换孤立 bench：普通存储 1.24–1.25 ms/帧 → 非临时存储 1.14 ms/帧（1080p 读 8.29 MB + 写 3.11 MB 理论带宽下限约 0.72–0.9 ms）。并发三阶段（staging 写入 / AVX2 转换 / NVENC 输入拷贝）下总内存带宽成为瓶颈（合计约 1.9–2.0 阶段/秒）。
+  - 线程 CPU（导出包 1800 帧全程）：Render Thread 7.06 s、主线程 6.80 s、写线程 4.65 s、.NET Tiered JIT 0.78 s；perf 采样显示 Render Thread 的 libc memcpy 占比从 71% 降到 2%（SSE2 NT 行拷贝），主线程扩展 `rgba_avx2<3>` 占约 80%，写线程 libc 67.7% + libavcodec 21.9%。
+  - AAC 选项：默认 vs `GDFF_AAC_CODER=fast`，1800 帧各 3 次：wall 8.87–8.94 s vs 8.93–9.03 s（差异在噪声内），`feed_a` 0.50–0.65 vs 0.31–0.34 ms/帧；默认保留 FFmpeg 默认 nmr 最高质量，需要时可用环境变量开启 fast。
+  - 一次运行开销（进程 wall 减录制 wall）：约 1.0–1.1 s（启动/初始化/退出）。
+
+- 第一轮优化后（内嵌封装/P010 直出/槽位池，历史数据）：默认 `auto`（本机为直连 SDK `hevc_nvenc`，HEVC Main 10，`q=16`，`maxrate=12000k`，`preset p6`，内嵌 libavformat 封装、P010 直出、槽位池复用）：
   - 600 帧（10 s）：文件 3.48 MB（2.78 Mb/s），录制 7.13 s（84.1 fps，140.2% 实时），`main_copy=2.61 ms/帧`、`main_queue_wait=0.26 ms/帧`、`worker_pipe_write=6.60 ms/帧`、`mux=11.7 ms`；输出 HEVC Main 10 / `yuv420p10le`（`hvc1`，BT.709 有限范围完整，r/avg_frame_rate 60/1，600 帧 / 10.000 s）+ AAC 48 kHz 立体声 470 帧 / 10.005 s；0 错误。
   - 900 帧（15 s）：文件 10.62 MB（5.67 Mb/s），录制 9.96 s（90.4 fps，150.7% 实时），`main_copy=2.49 ms/帧`、`main_queue_wait=0.23 ms/帧`、`worker_pipe_write=6.43 ms/帧`、`mux=9.3 ms`；对比旧实现同机同设置 900 帧：13.47 s（66.8 fps），`main_copy=5.26 ms/帧`、`worker_pipe_write=11.31 ms/帧`、`mux=724.6 ms`。
   - 1800 帧（30 s）：文件 28.79 MB（7.67 Mb/s），录制 19.08 s（94.3 fps，157.2% 实时），`main_copy=2.38 ms/帧`、`main_queue_wait=0.07 ms/帧`、`worker_pipe_write=6.11 ms/帧`、`mux=2.1 ms`；对比旧实现同机 1800 帧：22.52 s（79.9 fps），`main_copy=4.52 ms/帧`、`worker_pipe_write=11.31 ms/帧`、`mux=323.2 ms`。字节体积与旧实现基本持平（同一场景/码率控制）。
