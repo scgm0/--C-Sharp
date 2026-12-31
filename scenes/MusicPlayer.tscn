@@ -24,14 +24,14 @@ layer = 4
 
 [node name="MusicClip" type="Control" parent="MusicHud"]
 clip_contents = true
-offset_left = 46.0
+offset_left = 30.0
 offset_top = 1050.0
-offset_right = 396.0
+offset_right = 390.0
 offset_bottom = 1074.0
 mouse_filter = 2
 
 [node name="MusicLabel" type="Label" parent="MusicHud/MusicClip"]
-offset_right = 350.0
+offset_right = 360.0
 offset_bottom = 24.0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.72, 0.78, 0.88, 0.8)

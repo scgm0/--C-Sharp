@@ -148,9 +148,9 @@ public partial class MusicPlayer : Node {
 		if (_hudLayer.GetParent() is null) AddChild(_hudLayer);
 		_hudClip = _hudLayer.GetNodeOrNull<Control>("MusicClip") ?? new Control {
 			Name = "MusicClip",
-			OffsetLeft = 46f,
+			OffsetLeft = 30f,
 			OffsetTop = 1050f,
-			OffsetRight = 396f,
+			OffsetRight = 390f,
 			OffsetBottom = 1074f,
 			ClipContents = true,
 			MouseFilter = Control.MouseFilterEnum.Ignore
