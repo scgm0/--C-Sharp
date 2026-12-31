@@ -1107,9 +1107,10 @@ public partial class 决斗场 : Node2D {
 
 	private void OnGlDataLog(string text, bool announcement = false) {
 		if (!_started || _finished || string.IsNullOrEmpty(text)) return;
-		// 剔除日志里为右侧纪事硬编码的字号标签（统一由决斗场纪事节点自身的 20 号字号渲染），保留颜色标签。
+		// 剔除日志里为右侧纪事硬编码的字号标签（统一由决斗场纪事节点自身的 18 号字号渲染），保留颜色标签。
+		// 单条正文内部的换行改为 [br]（段落内硬换行，只吃 line_separation），避免拆成多个段落被 paragraph_separation 拉开。
 		string line = StripFontSizeTags(text);
-		line = line.Replace("\r", "").Replace("\n", "  ").Trim();
+		line = line.Replace("\r", "").Replace("\n", "[br]").Trim();
 		if (line.Length == 0) return;
 		// 开道者陨落公告与普通死亡日志同文案：合并为一条（保留带「开道者陨落」标记的版本）。
 		const string founderPrefix = "开道者陨落——";

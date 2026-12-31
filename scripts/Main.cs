@@ -947,7 +947,8 @@ public partial class Main : Node2D {
 	private void OnSingletonsOnLog(string text, bool announcement = false) {
 		if (_ending || string.IsNullOrEmpty(text)) return;
 		// 统一日志字号：右侧江湖纪事全部采用节点自身字号（20 号），移除硬编码的 font_size 开闭标签，仅保留颜色等样式。
-		string normalized = LogFontSizeTagRegex.Replace(text, "");
+		// 同一条日志正文内部的换行改用 [br]（段落内硬换行，只吃 line_separation）；条目之间的分隔仍由 AppendLogEntry 的 \n（新段落）负责。
+		string normalized = LogFontSizeTagRegex.Replace(text, "").Replace("\r\n", "\n").Replace("\n", "[br]");
 		_logs.Enqueue($"{年}年{月}月：{normalized}");
 	}
 }

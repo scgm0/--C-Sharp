@@ -89,6 +89,7 @@ glow_normalized = true
 [node name="Main" type="Node2D" unique_id=75082609]
 oversampling_with_scale = 2
 script = ExtResource("1_e2hwx")
+"限时" = 3000
 
 [node name="FocusCamera" type="Camera2D" parent="." unique_id=1162072743]
 position = Vector2(960, 540)
@@ -530,9 +531,9 @@ offset_bottom = -30.0
 grow_horizontal = 0
 grow_vertical = 0
 theme_override_colors/default_color = Color(0.78, 0.81, 0.86, 1)
-theme_override_constants/line_separation = 2
-theme_override_constants/paragraph_separation = 10
-theme_override_font_sizes/normal_font_size = 20
+theme_override_constants/paragraph_separation = 8
+theme_override_font_sizes/normal_font_size = 18
+theme_override_font_sizes/bold_font_size = 18
 bbcode_enabled = true
 scroll_active = false
 scroll_following = true
