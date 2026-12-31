@@ -5,6 +5,7 @@
 [ext_resource type="Script" uid="uid://drltlpk04cprr" path="res://scripts/境界榜.cs" id="3_rqxc0"]
 [ext_resource type="LabelSettings" uid="uid://t6gs2dhkqdxe" path="res://assets/榜单.tres" id="4_u81o2"]
 [ext_resource type="Script" uid="uid://dpsif6fot7be5" path="res://scripts/杀戮榜.cs" id="4_yl8ev"]
+[ext_resource type="FontFile" uid="uid://cx13nl80pju2y" path="res://assets/SourceHanSansSC/SourceHanSansSC-Medium.ttf" id="5_choun"]
 [ext_resource type="Script" uid="uid://cras3vv7ug43" path="res://scripts/资质榜.cs" id="5_lndp6"]
 [ext_resource type="Shader" uid="uid://c0w3uyk7lnaw3" path="res://assets/ui_background.gdshader" id="6_uibg1"]
 [ext_resource type="Texture2D" uid="uid://dsya4vduliktc" path="res://assets/2d_circle_light.png" id="7_dust1"]
@@ -447,6 +448,7 @@ mouse_filter = 2
 theme_override_colors/default_color = Color(0.96, 0.94, 0.89, 1)
 theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.05, 0.95)
 theme_override_constants/outline_size = 6
+theme_override_fonts/bold_font = ExtResource("5_choun")
 theme_override_font_sizes/normal_font_size = 18
 theme_override_font_sizes/bold_font_size = 18
 bbcode_enabled = true
@@ -533,6 +535,7 @@ grow_horizontal = 0
 grow_vertical = 0
 theme_override_colors/default_color = Color(0.78, 0.81, 0.86, 1)
 theme_override_constants/paragraph_separation = 8
+theme_override_fonts/bold_font = ExtResource("5_choun")
 theme_override_font_sizes/normal_font_size = 18
 theme_override_font_sizes/bold_font_size = 18
 bbcode_enabled = true
