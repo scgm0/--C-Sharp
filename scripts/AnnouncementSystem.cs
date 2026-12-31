@@ -45,8 +45,8 @@ public sealed class AnnouncementSegment {
 	public int Month;
 	public string RawText = "";
 
-	public string Render(int highlightSize) {
-		return $"{Year}年{Month}月：{RawText.Replace("[font_size=21]", $"[font_size={highlightSize}]")}";
+	public string Render() {
+		return $"{Year}年{Month}月：{RawText}";
 	}
 }
 
@@ -91,12 +91,11 @@ public sealed class AnnouncementData {
 	}
 
 	public string RenderText() {
-		int highlightSize = Segments.Count <= 1 ? 26 : (Segments.Count == 2 ? 22 : 19);
 		if (Segments.Count == 0) return "";
-		if (Segments.Count == 1) return Segments[0].Render(highlightSize);
+		if (Segments.Count == 1) return Segments[0].Render();
 		var parts = new string[Segments.Count];
 		for (int i = 0; i < parts.Length; i++) {
-			parts[i] = Segments[i].Render(highlightSize);
+			parts[i] = Segments[i].Render();
 		}
 		return string.Join("\n", parts);
 	}

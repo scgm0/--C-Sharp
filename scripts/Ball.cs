@@ -739,7 +739,7 @@ public partial class Ball : RigidBody2D {
 
 	private void 死(Ball 敌人) {
 		if (敌人 is null || 敌人 == this || 已死) return;
-		死($"被 [color={敌人.ColorHtml}][font_size=21]{敌人.名字}【{敌人.RealmName}】[/font_size][/color]杀死了", DeathFxStyle.Combat, 敌人.BodyColor, 敌人);
+		死($"被 [color={敌人.ColorHtml}][b]{敌人.名字}【{敌人.RealmName}】[/b][/color]杀死了", DeathFxStyle.Combat, 敌人.BodyColor, 敌人);
 	}
 
 	public void 死(string 死因 = "", DeathFxStyle style = DeathFxStyle.Normal, Color? accent = null, Node2D killer = null) {
@@ -839,7 +839,7 @@ public partial class Ball : RigidBody2D {
 		if (禁忌) {
 			// 禁忌之球死亡发布专属特殊公告（公告与日志共用同一条，避免重复刷屏），并附带其属性。
 			GlData.Announce(
-				$"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！\n[font_size=18]{FormatTabooAttributes()}[/font_size]",
+				$"[color={ColorHtml}][b]【{名字}】[/b][/color]·禁忌之球{死因}——禁忌陨落，万色之敌终归尘土！\n[font_size=18]{FormatTabooAttributes()}[/font_size]",
 				AnnouncementKind.TabooDeath,
 				CreateAnnouncementSubject(AnnouncementRole.Victim));
 			// 禁忌陨落：机缘发球区投下一颗彩色百分比机缘球（在 OnDeath 物理回调内，由 GlData/Main 负责延迟入树）。
@@ -855,7 +855,7 @@ public partial class Ball : RigidBody2D {
 				});
 			}
 		} else {
-			GlData.MainLog($"[color={ColorHtml}][font_size=21]{名字}【{RealmName}】[/font_size][/color]{死因}：享年{年龄}岁");
+			GlData.MainLog($"[color={ColorHtml}][b]{名字}【{RealmName}】[/b][/color]{死因}：享年{年龄}岁");
 		}
 		AnnounceFounderDeath(死因);
 	}
@@ -876,13 +876,13 @@ public partial class Ball : RigidBody2D {
 		if (realms.Count == 0) return;
 		string death = string.IsNullOrEmpty(死因) ? "陨落了" : 死因;
 		if (realms.Count == 1) {
-			string line = $"[color={ColorHtml}][font_size=21]【{realms[0]}】[/font_size][/color]开道者[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]{death}";
+			string line = $"[color={ColorHtml}][b]【{realms[0]}】[/b][/color]开道者[color={ColorHtml}][b]【{名字}】[/b][/color]{death}";
 			// Announce 本身会同时写入江湖纪事日志，不再额外 MainLog，避免同一陨落事件重复两条。
 			GlData.Announce($"开道者陨落——{line}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 			return;
 		}
 		string realmText = string.Join("·", realms);
-		string merged = $"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]身兼[color={ColorHtml}][font_size=21]【{realmText}】[/font_size][/color]开道者，{death}";
+		string merged = $"[color={ColorHtml}][b]【{名字}】[/b][/color]身兼[color={ColorHtml}][b]【{realmText}】[/b][/color]开道者，{death}";
 		GlData.Announce($"开道者陨落——{merged}", AnnouncementKind.FounderDeath, CreateAnnouncementSubject(AnnouncementRole.Victim));
 	}
 
@@ -984,14 +984,14 @@ public partial class Ball : RigidBody2D {
 		string realmChain = string.Join("】【", reached);
 		if (founderRealms.Count > 0) {
 			string founderChain = string.Join("】【", founderRealms);
-			string text = $"[color={ColorHtml}][font_size=21]【{名字}】[/font_size][/color]率先突破到[color={ColorHtml}][font_size=21]【{founderChain}】[/font_size][/color]";
+			string text = $"[color={ColorHtml}][b]【{名字}】[/b][/color]率先突破到[color={ColorHtml}][b]【{founderChain}】[/b][/color]";
 			if (founderRealms.Count != reached.Count && reached.Count > 1) text += $"，连破至【{realmChain}】";
 			text += $"\n寿命 +{totalAge} 生命 +{totalLife} 资质 +{totalApt:F1} 攻击 +{totalAtk:F1}\n[font_size=18]{FormatAttributes()}[/font_size]";
 			GlData.Announce(text, AnnouncementKind.Breakthrough, CreateAnnouncementSubject(AnnouncementRole.Subject));
 			return;
 		}
 		GlData.MainLog(
-			$"[color={ColorHtml}][font_size=21]{名字} 突破了【{realmChain}】[/font_size][/color]：[font_size=18]{FormatAttributes()}[/font_size]",
+			$"[color={ColorHtml}][b]{名字} 突破了【{realmChain}】[/b][/color]：[font_size=18]{FormatAttributes()}[/font_size]",
 			false);
 	}
 

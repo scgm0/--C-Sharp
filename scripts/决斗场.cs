@@ -1100,17 +1100,10 @@ public partial class 决斗场 : Node2D {
 		}
 	}
 
-	private static readonly System.Text.RegularExpressions.Regex FontSizeTagRegex = new(@"\[/?font_size(?:=\d+)?\]", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-	/// <summary>供界面/测试复用的日志 BBCode 字号清洗：去掉 font_size 开闭标签，保留颜色等其余标签。</summary>
-	public static string StripFontSizeTags(string text) => string.IsNullOrEmpty(text) ? "" : FontSizeTagRegex.Replace(text, "");
-
 	private void OnGlDataLog(string text, bool announcement = false) {
 		if (!_started || _finished || string.IsNullOrEmpty(text)) return;
-		// 剔除日志里为右侧纪事硬编码的字号标签（统一由决斗场纪事节点自身的 18 号字号渲染），保留颜色标签。
 		// 单条正文内部的换行改为 [br]（段落内硬换行，只吃 line_separation），避免拆成多个段落被 paragraph_separation 拉开。
-		string line = StripFontSizeTags(text);
-		line = line.Replace("\r", "").Replace("\n", "[br]").Trim();
+		string line = text.Replace("\r", "").Replace("\n", "[br]").Trim();
 		if (line.Length == 0) return;
 		// 开道者陨落公告与普通死亡日志同文案：合并为一条（保留带「开道者陨落」标记的版本）。
 		const string founderPrefix = "开道者陨落——";

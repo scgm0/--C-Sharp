@@ -178,7 +178,7 @@ public partial class 传承 : Area2D {
 		// 合并为一条日志并展示领取后继承者的完整属性，避免只显示名字看不到获得内容。
 		string gains = $"资质 +{FormatAmount(aptitude)} 修为 +{FormatAmount(cultivation)} 生命 +{lifeBonus}";
 		GlData.MainLog(
-			$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]继承了[color={_factionModulate.ToHtml()}][font_size=21]【{名字}】[/font_size][/color]的传承：{gains}\n[font_size=18]{ball.FormatAttributes()}[/font_size]",
+			$"[color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]继承了[color={_factionModulate.ToHtml()}][b]【{名字}】[/b][/color]的传承：{gains}\n[font_size=18]{ball.FormatAttributes()}[/font_size]",
 			false);
 		DisableAndFree();
 	}
@@ -211,7 +211,7 @@ public partial class 传承 : Area2D {
 			ruin.GlobalPosition = pos;
 			ruin.ResetPhysicsInterpolation();
 			GlData.MainLog(
-				$"[color={_factionModulate.ToHtml()}][font_size=21]【{ruinName}】[/font_size][/color]的传承倒计时归零，化作无主禁地",
+				$"[color={_factionModulate.ToHtml()}][b]【{ruinName}】[/b][/color]的传承倒计时归零，化作无主禁地",
 				false);
 		}).CallDeferred();
 	}

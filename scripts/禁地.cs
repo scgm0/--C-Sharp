@@ -211,7 +211,7 @@ public partial class 禁地 : Area2D {
 		}
 		// 合并为一条带公告的日志，并展示吞噬后禁忌之球的属性（不再单独写重复日志）。
 		GlData.Announce(
-			$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被[color={ball.BodyColor.ToHtml()}][font_size=21]【{ball.名字}·禁忌】[/font_size][/color]吞噬，尽收其遗泽！\n[font_size=18]{ball.FormatTabooAttributes()}[/font_size]",
+			$"[color={ruinColor}][b]【{名字}】[/b][/color]之禁地被[color={ball.BodyColor.ToHtml()}][b]【{ball.名字}·禁忌】[/b][/color]吞噬，尽收其遗泽！\n[font_size=18]{ball.FormatTabooAttributes()}[/font_size]",
 			AnnouncementKind.RuinDestroyed, ruinSnapshot, tabooSnapshot);
 	}
 
@@ -243,9 +243,8 @@ public partial class 禁地 : Area2D {
 			int capLoss = ball.禁忌 ? 0 : Mathf.CeilToInt((float)(capBefore * 0.02));
 			capLoss = Mathf.Clamp(capLoss, 0, Mathf.Max(ball.修为上限 - 1, 0));
 			if (capLoss > 0) ball.应用属性(设定.属性名.修为上限, -capLoss);
-			string capNote = capLoss > 0 ? $"（修为上限 -{capLoss}，突破更易）" : "";
 			GlData.Announce(
-				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地被 [color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]覆灭{capNote}",
+				$"[color={ruinColor}][b]【{名字}】[/b][/color]之禁地被 [color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]覆灭",
 				AnnouncementKind.RuinDestroyed, ruinSnapshot, ballSnapshot);
 			var legacy = new GlData.RuinLegacySnapshot {
 				Name = 名字 ?? "",
@@ -288,14 +287,14 @@ public partial class 禁地 : Area2D {
 			_particles.Amount = Mathf.Min(_particles.Amount + 2, 37);
 		}
 		RefreshGrowthFlash(1.0f, 0f);
-		ball.死($"陨落于[color={_meshInstance2D2.Modulate.ToHtml()}][font_size=21]【{名字}】[/font_size][/color]之禁地", DeathFxStyle.Ruin, _meshInstance2D2.Modulate);
+		ball.死($"陨落于[color={_meshInstance2D2.Modulate.ToHtml()}][b]【{名字}】[/b][/color]之禁地", DeathFxStyle.Ruin, _meshInstance2D2.Modulate);
 		UpdateTimerVisuals();
 		if (_growth == 1) {
 			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
 			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
 			// 合并「出世」公告与「吞噬…孕育出世」日志为一条。
 			GlData.Announce(
-				$"[color={ruinColor}][font_size=21]【{名字}】[/font_size][/color]之禁地吞噬[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]，孕育出世了",
+				$"[color={ruinColor}][b]【{名字}】[/b][/color]之禁地吞噬[color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]，孕育出世了",
 				AnnouncementKind.RuinBorn, CreateAnnouncementSubject(AnnouncementRole.Ruin));
 		} else if (_growth == MaxGrowth) {
 			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
@@ -335,7 +334,7 @@ public partial class 禁地 : Area2D {
 			var snapshot = avatar.CreateAnnouncementSubject(AnnouncementRole.Ruin);
 			// 合并「吞噬圆满」「化形降世」为一条公告日志，并展示新降世禁忌之球的属性。
 			GlData.Announce(
-				$"[color={RuinAccent.ToHtml()}][font_size=21]【{ruinName}】[/font_size][/color]之禁地吞噬圆满，化形[color={avatarColor}][font_size=21]【{avatar.名字}·禁忌】[/font_size][/color]降世——禁忌降世，与万色为敌！\n[font_size=18]{avatar.FormatTabooAttributes()}[/font_size]",
+				$"[color={RuinAccent.ToHtml()}][b]【{ruinName}】[/b][/color]之禁地吞噬圆满，化形[color={avatarColor}][b]【{avatar.名字}·禁忌】[/b][/color]降世——禁忌降世，与万色为敌！\n[font_size=18]{avatar.FormatTabooAttributes()}[/font_size]",
 				AnnouncementKind.RuinAvatar, snapshot);
 		}).CallDeferred();
 	}

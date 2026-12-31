@@ -144,7 +144,7 @@ public partial class 机缘 : Area2D {
 		}
 		if (gains.Count > 0) {
 			GlData.MainLog(
-				$"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]拾取了[color=#ffffff][font_size=21]【机缘·{typeName}】[/font_size][/color]，{string.Join("，", gains)}",
+				$"[color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]拾取了[color=#ffffff][b]【机缘·{typeName}】[/b][/color]，{string.Join("，", gains)}",
 				false);
 		}
 	}
@@ -206,7 +206,7 @@ public partial class 机缘 : Area2D {
 			gains.Add($"攻击 +{攻击数值:F0}%（+{FormatAmount(gain)}）");
 		}
 		if (gains.Count > 0) {
-			string text = $"[color={ball.BodyColor.ToHtml()}][font_size=21]{ball.名字}【{ball.RealmName}】[/font_size][/color]拾取了[color=#{fxHex}][font_size=21]【百分比机缘·{typeName}】[/font_size][/color]，{string.Join("，", gains)}";
+			string text = $"[color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]拾取了[color=#{fxHex}][b]【百分比机缘·{typeName}】[/b][/color]，{string.Join("，", gains)}";
 			// 特殊（百分比）机缘拾取：发布一般公告（同时写入江湖纪事日志），并标记拾取者。
 			GlData.Announce(text, AnnouncementKind.Other, ball.CreateAnnouncementSubject(AnnouncementRole.Subject));
 		}
