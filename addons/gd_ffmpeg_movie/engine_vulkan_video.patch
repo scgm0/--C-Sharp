@@ -1,0 +1,549 @@
+diff --git a/core/config/project_settings.cpp b/core/config/project_settings.cpp
+index 7055761c28..35f001b3b0 100644
+--- a/core/config/project_settings.cpp
++++ b/core/config/project_settings.cpp
+@@ -1877,6 +1877,7 @@ ProjectSettings::ProjectSettings() {
+ 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
+ 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/vulkan/max_descriptors_per_pool", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
++	GLOBAL_DEF_RST(PropertyInfo(Variant::PACKED_STRING_ARRAY, "rendering/rendering_device/vulkan/additional_device_extensions"), PackedStringArray());
+ 
+ 	GLOBAL_DEF_RST("rendering/rendering_device/d3d12/max_resource_descriptors", 65536);
+ 	custom_prop_info["rendering/rendering_device/d3d12/max_resource_descriptors"] = PropertyInfo(Variant::INT, "rendering/rendering_device/d3d12/max_resource_descriptors", PROPERTY_HINT_RANGE, "512,1000000");
+diff --git a/doc/classes/ProjectSettings.xml b/doc/classes/ProjectSettings.xml
+index 38ab4b93ae..96698a5d3c 100644
+--- a/doc/classes/ProjectSettings.xml
++++ b/doc/classes/ProjectSettings.xml
+@@ -3461,6 +3461,12 @@
+ 			[b]Note:[/b] Changes to this setting will only be applied on startup or when the swapchain is recreated (e.g. when setting the V-Sync mode).
+ 			[b]Note:[/b] Some platforms may restrict the actual value.
+ 		</member>
++		<member name="rendering/rendering_device/vulkan/additional_device_extensions" type="PackedStringArray" setter="" getter="" default="PackedStringArray()">
++			Additional Vulkan device extensions to enable. These extensions will be requested as optional during Vulkan device creation. If an extension is not supported by the hardware, it will be silently ignored.
++			This is useful for GDExtensions that need specific Vulkan extensions for functionality like external memory sharing (e.g., [code]VK_KHR_external_memory_win32[/code] on Windows, [code]VK_EXT_metal_objects[/code] on macOS via MoltenVK, [code]VK_EXT_external_memory_dma_buf[/code] on Linux).
++			Use [method RenderingDevice.get_device_enabled_extensions] to check which extensions were successfully enabled.
++			[b]Note:[/b] Changing this property requires a restart to take effect.
++		</member>
+ 		<member name="rendering/rendering_device/vulkan/max_descriptors_per_pool" type="int" setter="" getter="" default="64">
+ 			The number of descriptors per pool. Godot's Vulkan backend uses linear pools for descriptors that will be created and destroyed within a single frame. Instead of destroying every single descriptor every frame, they all can be destroyed at once by resetting the pool they belong to.
+ 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
+diff --git a/doc/classes/RenderingDevice.xml b/doc/classes/RenderingDevice.xml
+index 26979baab9..c9f7755494 100644
+--- a/doc/classes/RenderingDevice.xml
++++ b/doc/classes/RenderingDevice.xml
+@@ -578,6 +578,14 @@
+ 				This is only used by Vulkan in debug builds and can return 0 when this information is not tracked or unknown.
+ 			</description>
+ 		</method>
++		<method name="get_device_enabled_extensions" qualifiers="const">
++			<return type="PackedStringArray" />
++			<description>
++				Returns an array of Vulkan device extensions that are currently enabled. This is useful for GDExtensions that need to verify whether specific Vulkan extensions (such as external memory extensions) were successfully enabled.
++				Additional extensions can be requested via the [member ProjectSettings.rendering/rendering_device/vulkan/additional_device_extensions] project setting.
++				[b]Note:[/b] This method only returns meaningful results when using the Vulkan rendering backend. For other backends (D3D12, Metal), an empty array is returned.
++			</description>
++		</method>
+ 		<method name="get_device_memory_by_object_type" qualifiers="const">
+ 			<return type="int" />
+ 			<param index="0" name="type" type="int" />
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 59605f7ca5..93e3388f98 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -629,6 +629,26 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
+ 
+ 	_register_requested_device_extension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, false);
+ 
++	// Optional video codec extensions, used by the movie writer extension for GPU-side video encoding via Vulkan Video.
++	_register_requested_device_extension(VK_KHR_VIDEO_QUEUE_EXTENSION_NAME, false);
++	_register_requested_device_extension(VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, false);
++	_register_requested_device_extension(VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME, false);
++	_register_requested_device_extension(VK_KHR_VIDEO_MAINTENANCE_1_EXTENSION_NAME, false);
++#ifdef VK_KHR_video_maintenance2
++	_register_requested_device_extension(VK_KHR_VIDEO_MAINTENANCE_2_EXTENSION_NAME, false);
++#endif
++
++	// Register additional device extensions from project settings.
++	{
++		PackedStringArray additional_extensions = GLOBAL_GET("rendering/rendering_device/vulkan/additional_device_extensions");
++		for (const String &additional_extension : additional_extensions) {
++			CharString extension_name = additional_extension.utf8();
++			if (!requested_device_extensions.has(extension_name)) {
++				_register_requested_device_extension(extension_name, false);
++			}
++		}
++	}
++
+ 	uint32_t device_extension_count = 0;
+ 	VkResult err = vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &device_extension_count, nullptr);
+ 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't get Vulkan device extension count (VkResult error %d).", err));
+@@ -937,6 +957,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
+ 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
+ 		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
++		VkPhysicalDeviceVideoMaintenance1FeaturesKHR video_maintenance_1_features = {};
+ 
+ 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
+ 		if (use_1_2_features) {
+@@ -1033,6 +1054,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 			next_features = &ray_query_features;
+ 		}
+ 
++		if (enabled_device_extension_names.has(VK_KHR_VIDEO_MAINTENANCE_1_EXTENSION_NAME)) {
++			video_maintenance_1_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR;
++			video_maintenance_1_features.pNext = next_features;
++			next_features = &video_maintenance_1_features;
++		}
++
+ 		VkPhysicalDeviceFeatures2 device_features_2 = {};
+ 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+ 		device_features_2.pNext = next_features;
+@@ -1053,6 +1080,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 				vulkan_memory_model_support = device_features_vk_1_2.vulkanMemoryModel;
+ 				vulkan_memory_model_device_scope_support = device_features_vk_1_2.vulkanMemoryModelDeviceScope;
+ 			}
++			timeline_semaphore_support = device_features_vk_1_2.timelineSemaphore;
+ 		} else {
+ 			if (enabled_device_extension_names.has(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
+ 				shader_capabilities.shader_float16_is_supported = shader_features.shaderFloat16;
+@@ -1125,6 +1153,13 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
+ 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
+ 			ray_query_support = ray_query_features.rayQuery;
+ 		}
++
++		if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
++			sync_2_support = sync_2_features.synchronization2;
++		}
++		if (enabled_device_extension_names.has(VK_KHR_VIDEO_MAINTENANCE_1_EXTENSION_NAME)) {
++			video_maintenance_1_support = video_maintenance_1_features.videoMaintenance1;
++		}
+ 	}
+ 
+ 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
+@@ -1368,15 +1403,23 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 	}
+ 
+ 	void *create_info_next = nullptr;
++	const bool use_vulkan_12_features_struct_early = physical_device_properties.apiVersion >= VK_API_VERSION_1_2 && timeline_semaphore_support;
+ 	VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
+-	shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
+-	shader_features.pNext = create_info_next;
+-	shader_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
+-	shader_features.shaderInt8 = shader_capabilities.shader_int8_is_supported;
+-	create_info_next = &shader_features;
++	if (!use_vulkan_12_features_struct_early) {
++		shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
++		shader_features.pNext = create_info_next;
++		shader_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
++		shader_features.shaderInt8 = shader_capabilities.shader_int8_is_supported;
++		create_info_next = &shader_features;
++	}
++
++	// NOTE: When Vulkan 1.2+ feature structs are used (VkPhysicalDeviceVulkan12Features below),
++	// the KHR feature structs for features promoted in 1.2 must not be chained together with it
++	// (VUID-VkDeviceCreateInfo-pNext-02830). Those flags are folded into vulkan_1_2_features.
++	const bool use_vulkan_12_features_struct = physical_device_properties.apiVersion >= VK_API_VERSION_1_2 && timeline_semaphore_support;
+ 
+ 	VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
+-	if (buffer_device_address_support) {
++	if (buffer_device_address_support && !use_vulkan_12_features_struct) {
+ 		buffer_device_address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
+ 		buffer_device_address_features.pNext = create_info_next;
+ 		buffer_device_address_features.bufferDeviceAddress = buffer_device_address_support;
+@@ -1384,7 +1427,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 	}
+ 
+ 	VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
+-	if (vulkan_memory_model_support && vulkan_memory_model_device_scope_support) {
++	if (vulkan_memory_model_support && vulkan_memory_model_device_scope_support && !use_vulkan_12_features_struct) {
+ 		vulkan_memory_model_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR;
+ 		vulkan_memory_model_features.pNext = create_info_next;
+ 		vulkan_memory_model_features.vulkanMemoryModel = vulkan_memory_model_support;
+@@ -1480,6 +1523,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 		create_info_next = &ray_query_features;
+ 	}
+ 
++	VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
++	VkPhysicalDeviceSynchronization2Features sync_2_features = {};
++	VkPhysicalDeviceVideoMaintenance1FeaturesKHR video_maintenance_1_features = {};
+ 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
+ 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
+ 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
+@@ -1501,6 +1547,18 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 		vulkan_1_1_features.samplerYcbcrConversion = 0;
+ 		vulkan_1_1_features.shaderDrawParameters = 0;
+ 		create_info_next = &vulkan_1_1_features;
++
++		if (timeline_semaphore_support) {
++			vulkan_1_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
++			vulkan_1_2_features.pNext = create_info_next;
++			vulkan_1_2_features.timelineSemaphore = VK_TRUE;
++			vulkan_1_2_features.shaderFloat16 = shader_capabilities.shader_float16_is_supported;
++			vulkan_1_2_features.shaderInt8 = shader_capabilities.shader_int8_is_supported;
++			vulkan_1_2_features.bufferDeviceAddress = buffer_device_address_support;
++			vulkan_1_2_features.vulkanMemoryModel = vulkan_memory_model_support;
++			vulkan_1_2_features.vulkanMemoryModelDeviceScope = vulkan_memory_model_device_scope_support;
++			create_info_next = &vulkan_1_2_features;
++		}
+ 	} else {
+ 		// On Vulkan 1.0 and 1.1 we use our older structs to initialize these features.
+ 		storage_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_KHR;
+@@ -1522,6 +1580,20 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
+ 		}
+ 	}
+ 
++	if (enabled_device_extension_names.has(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) && sync_2_support) {
++		sync_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
++		sync_2_features.pNext = create_info_next;
++		sync_2_features.synchronization2 = VK_TRUE;
++		create_info_next = &sync_2_features;
++	}
++
++	if (enabled_device_extension_names.has(VK_KHR_VIDEO_MAINTENANCE_1_EXTENSION_NAME) && video_maintenance_1_support) {
++		video_maintenance_1_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR;
++		video_maintenance_1_features.pNext = create_info_next;
++		video_maintenance_1_features.videoMaintenance1 = VK_TRUE;
++		create_info_next = &video_maintenance_1_features;
++	}
++
+ 	VkDeviceCreateInfo create_info = {};
+ 	create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+ 	create_info.pNext = create_info_next;
+@@ -3340,6 +3412,23 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 			signal_semaphores.push_back(semaphore);
+ 		}
+ 
++		// Extra timeline semaphores attached by external code (e.g. GPU readback/encoding).
++		uint32_t timeline_wait_offset = wait_semaphores.size();
++		const bool has_timeline_wait = !command_queue->pending_timeline_waits.is_empty();
++		if (has_timeline_wait) {
++			for (uint32_t i = 0; i < command_queue->pending_timeline_waits.size(); i++) {
++				wait_semaphores.push_back(command_queue->pending_timeline_waits[i]);
++				wait_semaphores_stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
++			}
++		}
++		uint32_t timeline_signal_offset = signal_semaphores.size();
++		const bool has_timeline_signal = !command_queue->pending_timeline_signals.is_empty();
++		if (has_timeline_signal) {
++			for (uint32_t i = 0; i < command_queue->pending_timeline_signals.size(); i++) {
++				signal_semaphores.push_back(command_queue->pending_timeline_signals[i]);
++			}
++		}
++
+ 		VkSubmitInfo submit_info = {};
+ 		submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+ 		submit_info.waitSemaphoreCount = wait_semaphores.size();
+@@ -3350,6 +3439,36 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 		submit_info.signalSemaphoreCount = signal_semaphores.size();
+ 		submit_info.pSignalSemaphores = signal_semaphores.ptr();
+ 
++		thread_local LocalVector<uint64_t> wait_semaphore_values;
++		thread_local LocalVector<uint64_t> signal_semaphore_values;
++		VkTimelineSemaphoreSubmitInfo timeline_info = {};
++		if (has_timeline_wait || has_timeline_signal) {
++			timeline_info.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
++			if (wait_semaphores.size() > 0) {
++				wait_semaphore_values.resize(wait_semaphores.size());
++				memset(wait_semaphore_values.ptr(), 0, wait_semaphore_values.size() * sizeof(uint64_t));
++				if (has_timeline_wait) {
++					for (uint32_t i = 0; i < command_queue->pending_timeline_wait_values.size(); i++) {
++						wait_semaphore_values[timeline_wait_offset + i] = command_queue->pending_timeline_wait_values[i];
++					}
++				}
++				timeline_info.waitSemaphoreValueCount = wait_semaphores.size();
++				timeline_info.pWaitSemaphoreValues = wait_semaphore_values.ptr();
++			}
++			if (signal_semaphores.size() > 0) {
++				signal_semaphore_values.resize(signal_semaphores.size());
++				memset(signal_semaphore_values.ptr(), 0, signal_semaphore_values.size() * sizeof(uint64_t));
++				if (has_timeline_signal) {
++					for (uint32_t i = 0; i < command_queue->pending_timeline_signal_values.size(); i++) {
++						signal_semaphore_values[timeline_signal_offset + i] = command_queue->pending_timeline_signal_values[i];
++					}
++				}
++				timeline_info.signalSemaphoreValueCount = signal_semaphores.size();
++				timeline_info.pSignalSemaphoreValues = signal_semaphore_values.ptr();
++			}
++			submit_info.pNext = &timeline_info;
++		}
++
+ 		device_queue.submit_mutex.lock();
+ 		err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+ 		device_queue.submit_mutex.unlock();
+@@ -3360,6 +3479,15 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 		}
+ 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't submit to Vulkan queue (VkResult error %d).", err));
+ 
++		if (has_timeline_wait) {
++			command_queue->pending_timeline_waits.clear();
++			command_queue->pending_timeline_wait_values.clear();
++		}
++		if (has_timeline_signal) {
++			command_queue->pending_timeline_signals.clear();
++			command_queue->pending_timeline_signal_values.clear();
++		}
++
+ 		if (fence != nullptr && !command_queue->pending_semaphores_for_fence.is_empty()) {
+ 			fence->queue_signaled_from = command_queue;
+ 
+@@ -3453,6 +3581,20 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
+ 	return OK;
+ }
+ 
++void RenderingDeviceDriverVulkan::command_queue_add_timeline_signal(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) {
++	DEV_ASSERT(p_cmd_queue.id != 0);
++	CommandQueue *command_queue = (CommandQueue *)(p_cmd_queue.id);
++	command_queue->pending_timeline_signals.push_back((VkSemaphore)p_semaphore);
++	command_queue->pending_timeline_signal_values.push_back(p_value);
++}
++
++void RenderingDeviceDriverVulkan::command_queue_add_timeline_wait(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) {
++	DEV_ASSERT(p_cmd_queue.id != 0);
++	CommandQueue *command_queue = (CommandQueue *)(p_cmd_queue.id);
++	command_queue->pending_timeline_waits.push_back((VkSemaphore)p_semaphore);
++	command_queue->pending_timeline_wait_values.push_back(p_value);
++}
++
+ void RenderingDeviceDriverVulkan::command_queue_free(CommandQueueID p_cmd_queue) {
+ 	DEV_ASSERT(p_cmd_queue);
+ 
+@@ -7570,6 +7712,14 @@ const RenderingShaderContainerFormat &RenderingDeviceDriverVulkan::get_shader_co
+ 	return shader_container_format;
+ }
+ 
++PackedStringArray RenderingDeviceDriverVulkan::get_enabled_device_extensions() const {
++	PackedStringArray extensions;
++	for (const CharString &extension_name : enabled_device_extension_names) {
++		extensions.push_back(String::utf8(extension_name));
++	}
++	return extensions;
++}
++
+ bool RenderingDeviceDriverVulkan::is_composite_alpha_supported(CommandQueueID p_queue) const {
+ 	if (has_comp_alpha.has((uint64_t)p_queue.id)) {
+ 		return has_comp_alpha[(uint64_t)p_queue.id];
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.h b/drivers/vulkan/rendering_device_driver_vulkan.h
+index c8a0aa9a36..5c4ea8f3f2 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.h
++++ b/drivers/vulkan/rendering_device_driver_vulkan.h
+@@ -160,6 +160,9 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
+ 	StorageBufferCapabilities storage_buffer_capabilities;
+ 	RenderingShaderContainerFormatVulkan shader_container_format;
+ 	bool buffer_device_address_support = false;
++	bool timeline_semaphore_support = false;
++	bool sync_2_support = false;
++	bool video_maintenance_1_support = false;
+ 	bool vulkan_memory_model_support = false;
+ 	bool vulkan_memory_model_device_scope_support = false;
+ 	AccelerationStructureCapabilities acceleration_structure_capabilities;
+@@ -381,6 +384,11 @@ private:
+ 		LocalVector<uint32_t> pending_semaphores_for_fence;
+ 		LocalVector<uint32_t> free_image_semaphores;
+ 		LocalVector<Pair<Fence *, uint32_t>> image_semaphores_for_fences;
++		// Extra timeline semaphore waits/signals attached to the next submission on this queue.
++		LocalVector<VkSemaphore> pending_timeline_waits;
++		LocalVector<uint64_t> pending_timeline_wait_values;
++		LocalVector<VkSemaphore> pending_timeline_signals;
++		LocalVector<uint64_t> pending_timeline_signal_values;
+ 		uint32_t queue_family = 0;
+ 		uint32_t queue_index = 0;
+ 	};
+@@ -389,6 +397,8 @@ public:
+ 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) override final;
+ 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) override final;
+ 	virtual void command_queue_free(CommandQueueID p_cmd_queue) override final;
++	virtual void command_queue_add_timeline_signal(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) override final;
++	virtual void command_queue_add_timeline_wait(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) override final;
+ 
+ private:
+ 	// ----- POOL -----
+@@ -806,6 +816,7 @@ public:
+ 	virtual String get_pipeline_cache_uuid() const override final;
+ 	virtual const Capabilities &get_capabilities() const override final;
+ 	virtual const RenderingShaderContainerFormat &get_shader_container_format() const override final;
++	virtual PackedStringArray get_enabled_device_extensions() const override final;
+ 
+ 	virtual bool is_composite_alpha_supported(CommandQueueID p_queue) const override final;
+ 
+diff --git a/servers/movie_writer/movie_writer.cpp b/servers/movie_writer/movie_writer.cpp
+index 4ee96719ca..152f9868e8 100644
+--- a/servers/movie_writer/movie_writer.cpp
++++ b/servers/movie_writer/movie_writer.cpp
+@@ -143,6 +143,7 @@ void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String
+ 	separate_setup_done = false;
+ 	separate_setup_supported = false;
+ 	resize_frames = true;
++	direct_gpu_frames = false;
+ 	pending_frames.clear();
+ 	separate_render_meta.clear();
+ 	{
+@@ -176,6 +177,7 @@ void MovieWriter::_bind_methods() {
+ 	GDVIRTUAL_BIND(_write_end)
+ 
+ 	ClassDB::bind_method(D_METHOD("set_resize_frames", "enabled"), &MovieWriter::set_resize_frames);
++	ClassDB::bind_method(D_METHOD("set_direct_gpu_frames", "enabled"), &MovieWriter::set_direct_gpu_frames);
+ 
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/mix_rate", PROPERTY_HINT_RANGE, "8000,192000,1,suffix:Hz"), 48000);
+ 	GLOBAL_DEF(PropertyInfo(Variant::INT, "editor/movie_writer/speaker_mode", PROPERTY_HINT_ENUM, "Stereo,3.1,5.1,7.1"), 0);
+@@ -195,6 +197,10 @@ void MovieWriter::set_resize_frames(bool p_resize) {
+ 	resize_frames = p_resize;
+ }
+ 
++void MovieWriter::set_direct_gpu_frames(bool p_enabled) {
++	direct_gpu_frames = p_enabled;
++}
++
+ void MovieWriter::set_extensions_hint() {
+ 	RBSet<String> found;
+ 	for (uint32_t i = 0; i < writer_count; i++) {
+@@ -491,6 +497,10 @@ void MovieWriter::_write_pending_front() {
+ }
+ 
+ void MovieWriter::_flush_pending_frames() {
++	if (direct_gpu_frames) {
++		// The writer handles its own GPU frame queue synchronization in write_end().
++		return;
++	}
+ 	if (pending_frames.is_empty()) {
+ 		return;
+ 	}
+@@ -587,6 +597,12 @@ void MovieWriter::add_frame() {
+ 
+ 	RenderingServer *rs = RenderingServer::get_singleton();
+ 
++	if (direct_gpu_frames) {
++		AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
++		write_frame(Ref<Image>(), audio_mix_buffer.ptr());
++		return;
++	}
++
+ 	if (!async_readback_checked) {
+ 		async_readback_checked = true;
+ #ifdef RD_ENABLED
+diff --git a/servers/movie_writer/movie_writer.h b/servers/movie_writer/movie_writer.h
+index d0dea4eb52..8fbfc909b2 100644
+--- a/servers/movie_writer/movie_writer.h
++++ b/servers/movie_writer/movie_writer.h
+@@ -91,6 +91,7 @@ class MovieWriter : public Object {
+ 	bool separate_setup_done = false;
+ 	bool separate_setup_supported = false;
+ 	bool resize_frames = true;
++	bool direct_gpu_frames = false;
+ 	Callable async_download_callable;
+ 	Callable separate_setup_callable;
+ 	Callable separate_readback_callable;
+@@ -160,6 +161,8 @@ public:
+ 	// 允许自行处理缩放的写入器（如在独立编码进程中）直接拿到
+ 	// 视口分辨率画面，免去主线程逐帧 CPU 缩放。
+ 	void set_resize_frames(bool p_resize);
++	// Writers that consume GPU frames directly (e.g. Vulkan Video GPU encoding) can disable the CPU readback path.
++	void set_direct_gpu_frames(bool p_enabled);
+ 
+ 	static void set_extensions_hint();
+ 
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+index 8d1114c0fe..58515ef57d 100644
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -1303,6 +1303,28 @@ Error RenderingDevice::driver_callback_add(RDD::DriverCallback p_callback, void
+ 	return OK;
+ }
+ 
++Error RenderingDevice::driver_callback_add_bind(int64_t p_callback, int64_t p_userdata, RID p_texture_rid, int64_t p_usage) {
++	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
++	if (p_texture_rid.is_valid()) {
++		CallbackResource cr;
++		cr.rid = p_texture_rid;
++		cr.type = CALLBACK_RESOURCE_TYPE_TEXTURE;
++		cr.usage = (CallbackResourceUsage)p_usage;
++		return driver_callback_add((RDD::DriverCallback)p_callback, (void *)(intptr_t)p_userdata, VectorView<CallbackResource>(cr));
++	}
++	return driver_callback_add((RDD::DriverCallback)p_callback, (void *)(intptr_t)p_userdata, VectorView<CallbackResource>());
++}
++
++void RenderingDevice::add_timeline_signal_bind(int64_t p_semaphore, int64_t p_value) {
++	ERR_RENDER_THREAD_GUARD();
++	driver->command_queue_add_timeline_signal(main_queue, (uint64_t)p_semaphore, (uint64_t)p_value);
++}
++
++void RenderingDevice::add_timeline_wait_bind(int64_t p_semaphore, int64_t p_value) {
++	ERR_RENDER_THREAD_GUARD();
++	driver->command_queue_add_timeline_wait(main_queue, (uint64_t)p_semaphore, (uint64_t)p_value);
++}
++
+ String RenderingDevice::get_perf_report() const {
+ 	String perf_report_text;
+ 	perf_report_text += " gpu:" + String::num_int64(gpu_copy_count);
+@@ -8128,6 +8150,10 @@ RenderingDevice::DriverWorkarounds RenderingDevice::get_driver_workarounds() con
+ 	return driver->get_driver_workarounds();
+ }
+ 
++PackedStringArray RenderingDevice::get_device_enabled_extensions() const {
++	return driver->get_enabled_device_extensions();
++}
++
+ void RenderingDevice::swap_buffers(bool p_present) {
+ 	ERR_RENDER_THREAD_GUARD();
+ 
+@@ -9557,10 +9583,14 @@ void RenderingDevice::_bind_methods() {
+ 	ClassDB::bind_method(D_METHOD("get_device_vendor_name"), &RenderingDevice::get_device_vendor_name);
+ 	ClassDB::bind_method(D_METHOD("get_device_name"), &RenderingDevice::get_device_name);
+ 	ClassDB::bind_method(D_METHOD("get_device_pipeline_cache_uuid"), &RenderingDevice::get_device_pipeline_cache_uuid);
++	ClassDB::bind_method(D_METHOD("get_device_enabled_extensions"), &RenderingDevice::get_device_enabled_extensions);
+ 
+ 	ClassDB::bind_method(D_METHOD("get_memory_usage", "type"), &RenderingDevice::get_memory_usage);
+ 
+ 	ClassDB::bind_method(D_METHOD("get_driver_resource", "resource", "rid", "index"), &RenderingDevice::get_driver_resource);
++	ClassDB::bind_method(D_METHOD("driver_callback_add_bind", "callback", "userdata", "texture", "usage"), &RenderingDevice::driver_callback_add_bind);
++	ClassDB::bind_method(D_METHOD("add_timeline_signal_bind", "semaphore", "value"), &RenderingDevice::add_timeline_signal_bind);
++	ClassDB::bind_method(D_METHOD("add_timeline_wait_bind", "semaphore", "value"), &RenderingDevice::add_timeline_wait_bind);
+ 
+ 	ClassDB::bind_method(D_METHOD("get_perf_report"), &RenderingDevice::get_perf_report);
+ 
+diff --git a/servers/rendering/rendering_device.h b/servers/rendering/rendering_device.h
+index 937ff2aa1b..126daa6488 100644
+--- a/servers/rendering/rendering_device.h
++++ b/servers/rendering/rendering_device.h
+@@ -322,6 +322,11 @@ public:
+ 	};
+ 
+ 	Error driver_callback_add(RDD::DriverCallback p_callback, void *p_userdata, VectorView<CallbackResource> p_resources);
++	// Bindings for GDExtension users (e.g. Vulkan Video movie writer): add a raw driver callback reading the given texture.
++	Error driver_callback_add_bind(int64_t p_callback, int64_t p_userdata, RID p_texture_rid, int64_t p_usage);
++	// Attach extra timeline semaphore signals/waits to the next main queue submission.
++	void add_timeline_signal_bind(int64_t p_semaphore, int64_t p_value);
++	void add_timeline_wait_bind(int64_t p_semaphore, int64_t p_value);
+ 
+ 	/*****************/
+ 	/**** TEXTURE ****/
+@@ -1970,6 +1975,7 @@ public:
+ 	String get_device_api_name() const;
+ 	String get_device_api_version() const;
+ 	String get_device_pipeline_cache_uuid() const;
++	PackedStringArray get_device_enabled_extensions() const;
+ 
+ 	DriverWorkarounds get_driver_workarounds() const;
+ 
+diff --git a/servers/rendering/rendering_device_driver.h b/servers/rendering/rendering_device_driver.h
+index e6bb1dfd62..3d21763df9 100644
+--- a/servers/rendering/rendering_device_driver.h
++++ b/servers/rendering/rendering_device_driver.h
+@@ -441,6 +441,10 @@ public:
+ 	virtual CommandQueueID command_queue_create(CommandQueueFamilyID p_cmd_queue_family, bool p_identify_as_main_queue = false) = 0;
+ 	virtual Error command_queue_execute_and_present(CommandQueueID p_cmd_queue, VectorView<SemaphoreID> p_wait_semaphores, VectorView<CommandBufferID> p_cmd_buffers, VectorView<SemaphoreID> p_cmd_semaphores, FenceID p_cmd_fence, VectorView<SwapChainID> p_swap_chains) = 0;
+ 	virtual void command_queue_free(CommandQueueID p_cmd_queue) = 0;
++	// Optional: attach an extra timeline semaphore signal to the next submission on the queue.
++	virtual void command_queue_add_timeline_signal(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) {}
++	// Optional: attach an extra timeline semaphore wait to the next submission on the queue.
++	virtual void command_queue_add_timeline_wait(CommandQueueID p_cmd_queue, uint64_t p_semaphore, uint64_t p_value) {}
+ 
+ 	// ----- POOL -----
+ 
+@@ -960,6 +964,7 @@ public:
+ 	virtual String get_pipeline_cache_uuid() const = 0;
+ 	virtual const Capabilities &get_capabilities() const = 0;
+ 	virtual const RenderingShaderContainerFormat &get_shader_container_format() const = 0;
++	virtual PackedStringArray get_enabled_device_extensions() const { return PackedStringArray(); }
+ 
+ 	virtual bool is_composite_alpha_supported(CommandQueueID p_queue) const { return false; }
+ 

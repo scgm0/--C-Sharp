@@ -46,13 +46,15 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `gd_movie_writer/encoder` | `auto` | `auto` / `hevc_nvenc` / `hevc_qsv` / `h264_nvenc` / `libx264` / `libx265`；`auto` 默认优先直连 SDK 的 `hevc_nvenc`（HEVC Main10），SDK 不可用时回退 `hevc_qsv`，再回退 `libx264`；`h264_nvenc`/`hevc_nvenc` 显式选择时使用 NVENC SDK 直连 |
+| `gd_movie_writer/encoder` | `auto` | `auto` / `hevc_nvenc` / `hevc_qsv` / `h264_nvenc` / `vulkan_video` / `libx264` / `libx265`；`auto` 默认优先直连 SDK 的 `hevc_nvenc`（HEVC Main10），SDK 不可用时回退 `hevc_qsv`，再回退 `libx264`；`vulkan_video`（别名 `hevc_vulkan`）走 Vulkan Video 零拷贝路径（GPU 内 RGBA8→P010→Vulkan Video HEVC Main10 编码，需引擎补丁与 NVIDIA Vulkan Video，不可用时自动回退 NVENC SDK）；录制时也可用 `GDFF_VULKAN_VIDEO=1` 临时选择 |
 | `gd_movie_writer/max_bitrate_kbps` | `12000` | 峰值码率上限（kbps，bufsize 为 2 倍）；复杂画面达到上限，简单画面按质量码率自适应；SDK 模式直接限制 VBR 峰值。默认 12000（较此前 8000 画质进一步提升），需要更小体积可下调到 3000–8000 |
 | `gd_movie_writer/preset` | `p6` | NVENC SDK 编码预设 `p1`..`p7`：p5 最快、p6 均衡、p7 画质最好但最慢；非法值告警后回退 `p6`。仅 SDK 模式（`hevc_nvenc`/`h264_nvenc`）生效 |
 | `gd_movie_writer/aq` | `true` | NVENC 空间自适应量化（spatial AQ，强度 10）。设为 `false` 可显著提升录制速度（1080p60 HEVC 实测 1800 帧 197→234 fps、`encode` 4.32→2.73 ms/帧，约快 15~20%），代价是码率/文件体积约增 5%（9.66→9.95 Mb/s）；同源离线对比 AQ 开/关 PSNR≈53 dB、SSIM≈0.999，画质差异很小。仅 SDK 模式生效；录制时也可用 `GDFF_NV_AQ=0/1` 临时覆盖 |
 | `gd_movie_writer/chroma` | `auto` | `auto`：默认使用 4:2:0；`420`：同 4:2:0；`444`：显式请求 4:4:4（软件解码开销大、部分播放器不支持；auto 编码器会优先 h264_nvenc） |
 | `gd_movie_writer/ffmpeg_path` | `ffmpeg` | FFmpeg 路径（PATH 或绝对路径） |
-| `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；1.0 → 16（高画质），默认 0.75 → 24 |
+| `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；Vulkan Video 路径映射为 qualityLevel 0..6；1.0 → 16（高画质），默认 0.75 → 24 |
+
+Vulkan Video 路径相关环境变量：`GDFF_VULKAN_VIDEO=1`（不写项目设置也可启用，`0` 强制关闭）、`GDFF_VK_QUALITY=0..6`（Vulkan Video qualityLevel，默认 0 最快、6 画质最高）、`GDFF_VK_ASYNC_DEPTH`（FFmpeg 编码队列深度，默认 2）。该路径要求：主视口为 RGBA8（非 HDR）、视口尺寸等于录制分辨率（不支持录制中窗口缩放）、设备具备 `VK_KHR_video_queue/video_encode_queue/video_encode_h265/video_maintenance1`（GTX 1650 + 驱动 620.85.02 已验证）；否则自动回退 NVENC SDK 并给出 WARNING。
 
 `editor/movie_writer/movie_file` 需以 `.mkv` 或 `.mp4` 结尾才会选中本扩展；`.avi`/`.png` 仍由 Godot 内置写入器处理。
 
@@ -72,7 +74,7 @@ max_bitrate_kbps=12000
 
 ## 编译
 
-预编译库基于 Godot 4.8 API 的 godot-cpp（默认路径 `~/Godot4/godot-cpp-4.8`）。`build.sh` 同时编译 `src/gd_ffmpeg_movie.cpp` 与 `src/nvenc_sdk.cpp`，头文件包含 vendored 的 `thirdparty/ffnvcodec/`；因 SDK 模式内嵌 libavformat/libavcodec/libavutil 封装与 AAC 编码，编译需要系统 FFmpeg 开发库（Ubuntu：`libavformat-dev libavcodec-dev libavutil-dev`，`pkg-config --cflags/--libs libavformat libavcodec libavutil` 可用；否则回退 `-lavformat -lavcodec -lavutil`），最终链接 `$AV_LIBS -ldl -lpthread`。
+预编译库基于 Godot 4.8 API 的 godot-cpp（默认路径 `~/Godot4/godot-cpp-4.8`）。`build.sh` 同时编译 `src/gd_ffmpeg_movie.cpp`、`src/nvenc_sdk.cpp` 与 `src/vulkan_video.cpp`（`--release` 编 release 库到 `bin/gdmoviewriter.linux.template_release.x86_64.so`），头文件包含 vendored 的 `thirdparty/ffnvcodec/`，`src/vulkan_convert_spv.h` 为预编译 SPIR-V；因 SDK 模式内嵌 libavformat/libavcodec/libavutil 封装与 AAC 编码，编译需要系统 FFmpeg 开发库（Ubuntu：`libavformat-dev libavcodec-dev libavutil-dev`，`pkg-config --cflags/--libs libavformat libavcodec libavutil` 可用；否则回退 `-lavformat -lavcodec -lavutil`），最终链接 `$AV_LIBS -ldl -lpthread`。
 
 ```bash
 cd ~/Godot4/godot-cpp-4.8
@@ -96,7 +98,7 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
   - 异步读回的 `PackedByteArray` 改用 32 个轮换缓冲（原来单个 `thread_local` 缓冲在 `ptrw()` 时因上一帧仍被主线程引用而触发 CowData 整块写时复制，1080p 每帧约 8.3 MB 额外 memcpy；扩展的 ABGR 直供会在 10 个槽位池中跨线程持有源引用多帧，32 个轮换缓冲覆盖 10 个槽位池与在途延迟，避免复用仍被跨线程持有的缓冲）；
   - 纹理下载的行拷贝直接使用下载 staging 块已持有的持久映射 `StagingBufferBlock::data_ptr`（按 `driver_id` 查找），不再对 510 个 region 逐个 `buffer_map/buffer_unmap`；
   - 行拷贝（RGBA8 1080p 每帧 30×17 个 64×64 region、每行 256 字节）在行宽/步长/地址 16 字节对齐且行宽 ≥64 字节时改用手写 SSE2 非临时写（`_mm_stream_si128` + `_mm_sfence`），避免走 glibc `memcpy` 的中尺寸分支（此前渲染线程约 71% 用户态样本耗在这里）；其他格式/尺寸仍走逐行 `memcpy`。
-- 完整 diff 见 `engine_async_readback.patch`（含 `main/main.cpp`、`movie_writer.cpp/.h`、`rendering_device.cpp` 四个文件）；编辑器二进制为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.editor.dev.x86_64.llvm.mono`，release 模板为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.template_release.x86_64.llvm.mono`。
+- 完整 diff 见 `engine_async_readback.patch`（早期异步读回补丁，含 `main/main.cpp`、`movie_writer.cpp/.h`、`rendering_device.cpp` 四个文件）；Vulkan Video 路径的额外引擎补丁（PR #114940 额外扩展设置、video 扩展与 timeline/sync2/videoMaintenance1 特性、`RenderingDevice::driver_callback_add_bind`/`add_timeline_wait_bind`/`add_timeline_signal_bind`、`MovieWriter.set_direct_gpu_frames`）见 `engine_vulkan_video.patch`（两个补丁均已应用到当前引擎树，release 模板与 export 包二进制已同步）；编辑器二进制为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.editor.dev.x86_64.llvm.mono`，release 模板为 `/home/scgm/GodotBuild/godot/bin/godot.linuxbsd.template_release.x86_64.llvm.mono`。
 - 重编引擎（增量；参数需与 `.scons_env.json` 一致）：
   ```bash
   cd /home/scgm/GodotBuild/godot
@@ -109,6 +111,12 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 ## 实测
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
+
+- **Vulkan Video 零拷贝路径（路径 A；`GDFF_VULKAN_VIDEO=1`，release 导出包，3600 帧 / 60 s，`GDFF_VK_QUALITY=0`，Dummy 音频）**：**471.5 fps**（7.636 s wall，786% 实时），文件 88.1 MB（10.2 Mb/s）；`worker_pipe_write=2.00 ms/帧`、`encode=1.40`、`feed_v=0.039`、`feed_a=0.53`、`main_copy=0.000`、`main_queue_wait=0.71`、`max_queue=8`；同条件 NVENC SDK（`GDFF_NV_AQ=0`）3600 帧 226.2 fps（15.916 s，87.2 MB，`encode=2.47`、`worker_pipe_write=3.09`、`max_queue=3`）→ **约 2.08× 提升**，瓶颈从写线程 NVENC 拷贝+编码转移到 FFmpeg 编码队列/AAC，并接近纯渲染上限（450–572 fps）。
+  - 600 帧：`GDFF_VK_QUALITY=0` 348.8 fps（1.720 s，编码日志 `quality=0`）；`quality=6` 293.2 fps（2.046 s）；同条件 NVENC SDK `GDFF_NV_AQ=0` 195.6 fps（3.068 s）。
+  - 输出校验：ffprobe `hevc Main 10 / yuv420p10le / 1920×1080 / 60/1 / 3600 帧 / 60.0 s` + AAC LC 48 kHz 立体声；无 `Parameter "tex" is null`、无 VUID。首帧抽样色值与 NVENC 输出对比 PSNR ≈ 39.6 dB、逐像素颜色一致（长时对比帧间画面因游戏模拟非确定性自然发散）。
+  - 实现：扩展 `src/vulkan_video.{h,cpp}` 用 `dlopen("libvulkan.so.1")` 操作 Godot 的 `VkDevice`，内嵌 compute shader（`src/vulkan_convert_spv.h`，RGBA8→BT.709 limited 10-bit，与 `yuv_simd.h` 同公式）经引擎 `driver_callback_add_bind` 插入 RDG，把主视口纹理在 GPU 上转为 P010 到自建 `AVVkFrame`（自定义 `AVBufferPool`：P010 multiplane 图 + Y/UV storage buffer + timeline semaphore），用引擎 `add_timeline_wait_bind/add_timeline_signal_bind` 与 FFmpeg `hevc_vulkan`（外部 `AVVulkanDeviceContext` 挂同一 `VkDevice`，同 video encode 队列族 4）同步，码流仍经 `SdkStreamMuxer` 封装。引擎补丁（`get_device_enabled_extensions`、`driver_callback_add_bind`、timeline wait/signal 附加提交、`MovieWriter.set_direct_gpu_frames`、video 扩展与 timeline/sync2/videoMaintenance1 特性启用等）见 `engine_vulkan_video.patch`。
+  - 关键修复：引擎回调 `RDD::CommandBufferID` 因有用户定义拷贝构造在 Itanium ABI 下按隐藏引用传递，扩展须用同构非平凡结构体按值接收（否则 `id` 被解引用成垃圾导致驱动崩溃）；HEVC NAL 头为 2 字节，SdkStreamMuxer 的 `first_slice` 判断需读 `p_nal[hdr+2]` 的 0x80（否则多 slice 帧被误合并/丢帧）；`_start_vulkan_video` 需等根窗口/视口分配后初始化（`_write_begin` 时视口为 4×4 占位）并每帧刷新 RD 纹理 RID。
 
 - **低帧率修复（`--fixed-fps < 50` 录制崩溃）**：此前 `--fixed-fps 24/25/30/40` 会在首帧音频包触发 `av_interleaved_write_frame` 时因 `FFStream.priv_pts.den=0` 除零 SIGFPE（EXIT=136、0 字节输出）；现已缓存文件头之前的音频包到 `deferred_audio_` 并在文件头写入后送出。修复后 `--fixed-fps 30/40/60`（每段 3 s，90/120/180 帧）均正常：HEVC Main 10 / hvc1 / yuv420p10le / 1920×1080 / BT.709 tv / 30/1、40/1、60/1 帧率与帧数正确，AAC 48 kHz 立体声 142 帧 / 3.008 s；editor 二进制 `--fixed-fps 30` 60 帧同样正确；`--fixed-fps 30` MKV（P010）也正常。
 

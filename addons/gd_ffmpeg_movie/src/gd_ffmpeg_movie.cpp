@@ -3,28 +3,40 @@
 // 仅支持 Linux。
 
 #include <godot_cpp/classes/audio_server.hpp>
+#include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/movie_writer.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/rd_texture_format.hpp>
+#include <godot_cpp/classes/rendering_device.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/variant/vector2i.hpp>
 
 #include "nvenc_sdk.h"
+#include "vulkan_video.h"
 #include "yuv_simd.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/frame.h>
 #include <libavutil/opt.h>
 }
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -817,7 +829,8 @@ private:
 		bool first_slice = false;
 		if (is_vcl) {
 			if (hevc_) {
-				first_slice = (hdr + 1 < p_nal.size()) && ((p_nal[hdr + 1] & 0x80) != 0);
+				// HEVC NAL 头为 2 字节，first_slice_segment_in_pic_flag 位于 slice header 首字节（NAL 头之后）的最高位。
+				first_slice = (hdr + 2 < p_nal.size()) && ((p_nal[hdr + 2] & 0x80) != 0);
 			} else {
 				first_slice = (hdr + 1 < p_nal.size()) && ((p_nal[hdr + 1] & 0x80) != 0);
 			}
@@ -1113,6 +1126,10 @@ private:
 	void _writer_loop();
 	Error _start_ffmpeg(int p_input_width, int p_input_height);
 	Error _start_sdk_mux();
+	Error _start_vulkan_video();
+	void _vk_init_render_thread();
+	void _vk_frame_on_render_thread();
+	void _vk_cleanup_render_thread();
 	Error _launch_ffmpeg(const std::vector<std::string> &p_args, const std::string &p_banner);
 	void _init_frame_pool(size_t p_video_bytes);
 	size_t _video_buffer_bytes() const;
@@ -1145,6 +1162,20 @@ private:
 	bool use_hevc10_ = false;
 	bool sdk_mode_ = false;
 	bool sdk_hevc_ = false;
+	// Vulkan Video (hevc_vulkan) 零拷贝模式：direct_gpu_frames=true，渲染线程 driver callback 做 GPU 转换。
+	bool vulkan_mode_ = false;
+	gdff_vulkan::VulkanVideoEncoder vk_encoder_;
+	gdff_vulkan::Host vk_host_;
+	RID viewport_rid_;
+	RID vk_rd_tex_;
+	bool vk_init_done_ = false;
+	bool vk_init_ok_ = false;
+	std::string vk_init_error_;
+	std::mutex vk_init_mutex_;
+	std::condition_variable vk_init_cv_;
+	bool vk_cleanup_done_ = false;
+	uint64_t vk_frame_pts_ = 0;
+	std::deque<std::vector<int16_t>> pending_vulkan_audio_; // 仅写线程访问：封装器打开前暂存的音频帧
 	// 尝试让 NVENC 直接接受 RGBA8（ABGR 输入）以省掉主线程 RGB→YUV 转换；失败回退 P010/NV12。
 	bool sdk_try_abgr_ = false;
 	bool sdk_abgr_active_ = false;
@@ -1240,6 +1271,14 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	use_hevc10_ = false;
 	sdk_mode_ = false;
 	sdk_hevc_ = false;
+	vulkan_mode_ = false;
+	vk_init_done_ = false;
+	vk_init_ok_ = false;
+	vk_init_error_.clear();
+	vk_cleanup_done_ = false;
+	viewport_rid_ = RID();
+	vk_rd_tex_ = RID();
+	vk_frame_pts_ = 0;
 	sdk_initialized_ = false;
 	sdk_mux_usec_ = 0;
 	sdk_encode_usec_ = 0;
@@ -1332,11 +1371,17 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	if (requested.empty()) {
 		requested = "auto";
 	}
+	const char *vk_env = std::getenv("GDFF_VULKAN_VIDEO");
+	const bool vk_env_on = vk_env != nullptr && vk_env[0] != '\0' && std::string(vk_env) != "0";
+	if (vk_env_on) {
+		requested = "vulkan_video";
+	}
+	const bool vulkan_requested = (requested == "vulkan_video" || requested == "hevc_vulkan");
 	if (requested == "auto") {
 		requested = choose_auto_encoder();
 	}
 
-	static const char *kKnownEncoders[] = { "h264_nvenc", "hevc_nvenc", "hevc_qsv", "libx264", "libx265" };
+	static const char *kKnownEncoders[] = { "vulkan_video", "hevc_vulkan", "h264_nvenc", "hevc_nvenc", "hevc_qsv", "libx264", "libx265" };
 	bool known = false;
 	for (const char *k : kKnownEncoders) {
 		if (requested == k) {
@@ -1350,8 +1395,8 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	}
 	const bool sdk_candidate = chroma != "444" && (requested == "h264_nvenc" || requested == "hevc_nvenc");
 	bool probe_ok = true;
-	if (sdk_candidate) {
-		probe_ok = nvenc_sdk_is_available();
+	if (sdk_candidate || vulkan_requested) {
+		probe_ok = true;
 	} else {
 		probe_ok = probe_encoder(ffmpeg_path_, requested);
 	}
@@ -1387,7 +1432,25 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	// 默认使用 4:2:0 色度：软件解码器（如 MPlayer）和硬件解码器兼容性最好，
 	// 播放 1080p60 时开销远低于 4:4:4。需要 4:4:4 时显式设置 chroma="444"。
 	const bool even_size = (movie_width_ % 2 == 0) && (movie_height_ % 2 == 0);
-	const bool use_sdk = even_size && chroma != "444" && (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc");
+	const bool try_vulkan_video = (vulkan_requested || vk_env_on) && even_size && chroma != "444";
+	bool use_sdk = even_size && chroma != "444" && (encoder_name_ == "h264_nvenc" || encoder_name_ == "hevc_nvenc");
+	if (try_vulkan_video) {
+		// 优先尝试 Vulkan Video（GPU 零拷贝）；失败则回退 NVENC SDK。
+		sdk_mode_ = false;
+		encoder_name_ = "vulkan_video";
+		use_yuv_ = true;
+		use_yuv444_ = false;
+		use_hevc10_ = true;
+		_init_frame_pool(_video_buffer_bytes());
+		const Error vk_err = _start_vulkan_video();
+		if (vk_err == OK) {
+			return OK;
+		}
+		UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] Vulkan Video unavailable, falling back to NVENC SDK: " + vk_init_error_).c_str()));
+		// 回退：直接进 NVENC SDK。
+		encoder_name_ = "hevc_nvenc";
+		use_sdk = true;
+	}
 	if (use_sdk) {
 		// h264_nvenc / hevc_nvenc 直接调用 NVENC SDK（参考 OBS obs-nvenc 的实现），
 		// 绕开 FFmpeg 的 NVENC 封装；FFmpeg 子进程只负责 MP4/MKV 复用和 AAC 音频。
@@ -1463,6 +1526,242 @@ void GDFFmpegMovieWriter::_init_frame_pool(size_t p_video_bytes) {
 		frame_pool_[i].audio.resize(audio_ints_per_frame_);
 		free_slots_.push_back(i);
 	}
+}
+
+Error GDFFmpegMovieWriter::_start_vulkan_video() {
+	// 必须在渲染线程安装 Godot 访问钩子 + 初始化 Vulkan/FFmpeg。
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs != nullptr ? rs->get_rendering_device() : nullptr;
+	if (rd == nullptr) {
+		vk_init_error_ = "no RenderingDevice";
+		return ERR_UNAVAILABLE;
+	}
+	// 主视口 RID 在主线程通过 SceneTree 根窗口获取（Viewport::get_viewport_rid 有主线程检查）。
+	{
+		SceneTree *tree = SceneTree::get_singleton();
+		Window *root = tree != nullptr ? tree->get_root() : nullptr;
+		viewport_rid_ = root != nullptr ? root->get_viewport_rid() : RID();
+	}
+	if (!viewport_rid_.is_valid()) {
+		vk_init_error_ = "no main viewport RID (SceneTree root unavailable)";
+		return ERR_UNAVAILABLE;
+	}
+	{
+		std::lock_guard<std::mutex> lock(vk_init_mutex_);
+		vk_init_done_ = false;
+		vk_init_ok_ = false;
+		vk_init_error_.clear();
+	}
+
+	vk_host_ = gdff_vulkan::Host();
+	vk_host_.user = this;
+	vk_host_.get_device_handle = [](void *p_user, int64_t p_what) -> uint64_t {
+		GDFFmpegMovieWriter *self = static_cast<GDFFmpegMovieWriter *>(p_user);
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r == nullptr) {
+			return 0;
+		}
+		switch (p_what) {
+			case 0:
+				return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0);
+			case 1:
+				return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_PHYSICAL_DEVICE, RID(), 0);
+			case 2:
+				return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_TOPMOST_OBJECT, RID(), 0);
+			case 3:
+				return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_QUEUE_FAMILY, RID(), 0);
+		}
+		(void)self;
+		return 0;
+	};
+	vk_host_.get_viewport_image = [](void *p_user) -> uint64_t {
+		GDFFmpegMovieWriter *self = static_cast<GDFFmpegMovieWriter *>(p_user);
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r == nullptr || !self->vk_rd_tex_.is_valid()) {
+			return 0;
+		}
+		return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_TEXTURE, self->vk_rd_tex_, 0);
+	};
+	vk_host_.get_viewport_vkformat = [](void *p_user) -> uint64_t {
+		GDFFmpegMovieWriter *self = static_cast<GDFFmpegMovieWriter *>(p_user);
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r == nullptr || !self->vk_rd_tex_.is_valid()) {
+			return 0;
+		}
+		return r->get_driver_resource(RenderingDevice::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, self->vk_rd_tex_, 0);
+	};
+	vk_host_.get_viewport_size = [](void *p_user) -> uint64_t {
+		GDFFmpegMovieWriter *self = static_cast<GDFFmpegMovieWriter *>(p_user);
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r == nullptr || !self->vk_rd_tex_.is_valid()) {
+			return 0;
+		}
+		Ref<RDTextureFormat> fmt = r->texture_get_format(self->vk_rd_tex_);
+		if (fmt.is_null()) {
+			return 0;
+		}
+		return (uint64_t(fmt->get_width()) << 32) | uint64_t(fmt->get_height());
+	};
+	vk_host_.get_enabled_extensions = [](void *p_user, std::vector<std::string> &r_out) {
+		(void)p_user;
+		r_out.clear();
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r == nullptr) {
+			return;
+		}
+		Variant exts = r->call("get_device_enabled_extensions");
+		PackedStringArray arr = exts;
+		for (int64_t i = 0; i < arr.size(); ++i) {
+			String s = arr[i];
+			r_out.push_back(to_std_string(s));
+		}
+	};
+	vk_host_.timeline_signal = [](void *p_user, int64_t p_semaphore, int64_t p_value) {
+		(void)p_user;
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r != nullptr) {
+			r->call("add_timeline_signal_bind", p_semaphore, p_value);
+		}
+	};
+	vk_host_.timeline_wait = [](void *p_user, int64_t p_semaphore, int64_t p_value) {
+		(void)p_user;
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r != nullptr) {
+			r->call("add_timeline_wait_bind", p_semaphore, p_value);
+		}
+	};
+	vk_host_.add_driver_callback = [](void *p_user, int64_t p_callback, int64_t p_userdata, int64_t p_usage) {
+		GDFFmpegMovieWriter *self = static_cast<GDFFmpegMovieWriter *>(p_user);
+		RenderingDevice *r = RenderingServer::get_singleton()->get_rendering_device();
+		if (r != nullptr) {
+			r->call("driver_callback_add_bind", p_callback, p_userdata, self->vk_rd_tex_, p_usage);
+		}
+	};
+
+	{
+		std::lock_guard<std::mutex> lock(vk_init_mutex_);
+		vk_init_done_ = false;
+		vk_init_ok_ = false;
+		vk_init_error_.clear();
+	}
+	// MovieWriter::begin 在首帧渲染前执行，此时主视口 render target 还是 4x4 占位（窗口尚未可见/分配尺寸）。
+	// 在渲染线程初始化时会把主视口尺寸设为录制尺寸并重新读取纹理。
+	rs->call_on_render_thread(callable_mp(this, &GDFFmpegMovieWriter::_vk_init_render_thread));
+	{
+		std::unique_lock<std::mutex> lock(vk_init_mutex_);
+		vk_init_cv_.wait(lock, [this]() { return vk_init_done_; });
+	}
+	if (!vk_init_ok_) {
+		if (vk_init_error_.empty()) {
+			vk_init_error_ = "Vulkan Video render-thread init failed";
+		}
+		return ERR_CANT_CREATE;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		active_ = true;
+		finishing_ = false;
+		failed_ = false;
+		queue_.clear();
+		free_slots_.clear();
+		for (size_t i = 0; i < frame_pool_.size(); ++i) {
+			free_slots_.push_back(i);
+		}
+	}
+	vulkan_mode_ = true;
+	if (has_method("set_direct_gpu_frames")) {
+		call("set_direct_gpu_frames", true);
+	}
+	sdk_written_frames_ = 0;
+	sdk_mux_usec_ = 0;
+	sdk_encode_usec_ = 0;
+	sdk_feed_video_usec_ = 0;
+	sdk_feed_audio_usec_ = 0;
+	begin_time_ = std::chrono::steady_clock::now();
+	writer_thread_ = std::thread(&GDFFmpegMovieWriter::_writer_loop, this);
+	const std::string size_str = std::to_string(movie_width_) + "x" + std::to_string(movie_height_);
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] Vulkan Video initialized: codec=hevc main10 quality=" + std::to_string(vk_encoder_.quality_level()) + " async_depth=" + std::to_string(vk_encoder_.async_depth()) + " maxrate=" + maxrate_str_ + " (GPU zero-copy RGBA8->P010, FFmpeg hevc_vulkan)").c_str()));
+	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] recording " + size_str + " @ " + fps_str_ + " fps -> " + output_path_ + " | encoder=vulkan_video mode=vulkan_video quality=" + std::to_string(vk_encoder_.quality_level()) + " maxrate=" + maxrate_str_ + " (libavformat mux)").c_str()));
+	return OK;
+}
+
+void GDFFmpegMovieWriter::_vk_init_render_thread() {
+	std::string err;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	RenderingDevice *rd = rs != nullptr ? rs->get_rendering_device() : nullptr;
+	bool ok = false;
+	if (rd != nullptr && rs->get_current_rendering_method() != "gl_compatibility") {
+		if (!viewport_rid_.is_valid()) {
+			err = "invalid main viewport RID";
+		} else {
+			// begin() 发生在首帧渲染之前，主视口 render target 此时通常是 4x4 占位；
+			// 直接设置视口尺寸为录制尺寸，强制 render target 重建为 1920x1080 的纹理。
+			auto read_fmt = [&]() -> Ref<RDTextureFormat> {
+				RID vp_tex = rs->viewport_get_texture(viewport_rid_);
+				vk_rd_tex_ = vp_tex.is_valid() ? rs->texture_get_rd_texture(vp_tex, false) : RID();
+				return vk_rd_tex_.is_valid() ? rd->texture_get_format(vk_rd_tex_) : Ref<RDTextureFormat>();
+			};
+			Ref<RDTextureFormat> fmt = read_fmt();
+			if (fmt.is_null() || int(fmt->get_width()) != movie_width_ || int(fmt->get_height()) != movie_height_) {
+				rs->viewport_set_size(viewport_rid_, movie_width_, movie_height_, 1);
+				fmt = read_fmt();
+			}
+			if (fmt.is_null()) {
+				err = "no main viewport RD texture";
+			} else if (int(fmt->get_width()) != movie_width_ || int(fmt->get_height()) != movie_height_) {
+				err = "viewport size " + std::to_string(fmt->get_width()) + "x" + std::to_string(fmt->get_height()) + " differs from movie size";
+			} else if (fmt->get_format() != RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM) {
+				err = "viewport format " + std::to_string(int(fmt->get_format())) + " is not R8G8B8A8_UNORM";
+			} else {
+				const double quality = ProjectSettings::get_singleton()->get_setting("editor/movie_writer/video_quality", 0.75);
+				ok = vk_encoder_.init_render_thread(vk_host_, movie_width_, movie_height_, fps_, max_bitrate_kbps_, double(quality), 2, err);
+			}
+		}
+	} else {
+		err = "no Vulkan RenderingDevice";
+	}
+	{
+		std::lock_guard<std::mutex> lock(vk_init_mutex_);
+		vk_init_ok_ = ok;
+		vk_init_error_ = err;
+		vk_init_done_ = true;
+	}
+	vk_init_cv_.notify_all();
+}
+
+void GDFFmpegMovieWriter::_vk_frame_on_render_thread() {
+	if (!vulkan_mode_ && !vk_encoder_.active()) {
+		return;
+	}
+	// 每帧刷新主视口 RD 纹理 RID（窗口/视口尺寸变化或首帧分配后 render target 会重建，
+	// 旧纹理 RID 与 VkImage 会失效；vulkan_video 内部会按新 VkImage 重建源视图）。
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr && viewport_rid_.is_valid()) {
+		RID vp_tex = rs->viewport_get_texture(viewport_rid_);
+		if (vp_tex.is_valid()) {
+			RID rd_tex = rs->texture_get_rd_texture(vp_tex, false);
+			if (rd_tex.is_valid()) {
+				vk_rd_tex_ = rd_tex;
+			}
+		}
+	}
+	std::string err;
+	const int64_t pts = int64_t(vk_encoder_.frames_submitted());
+	if (!vk_encoder_.submit_frame_render_thread(pts, err)) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		_fail_locked("Vulkan Video submit failed: " + err);
+		vk_encoder_.finish_frames();
+	}
+}
+
+void GDFFmpegMovieWriter::_vk_cleanup_render_thread() {
+	vk_encoder_.cleanup_render_thread();
+	{
+		std::lock_guard<std::mutex> lock(vk_init_mutex_);
+		vk_cleanup_done_ = true;
+	}
+	vk_init_cv_.notify_all();
 }
 
 Error GDFFmpegMovieWriter::_start_sdk_mux() {
@@ -1850,7 +2149,61 @@ Error GDFFmpegMovieWriter::_write_frame(const Ref<Image> &p_frame_image, const i
 			return OK;
 		}
 	}
-	if (p_frame_image.is_null() || p_frame_image->is_empty() || p_audio_frame_block == nullptr) {
+	if (p_audio_frame_block == nullptr) {
+		return OK;
+	}
+	if (vulkan_mode_) {
+		// GPU 零拷贝：主线程只把音频入槽，同时把读取本帧视口纹理的 GPU 转换 callback 排到渲染线程（下一帧 RDG）。
+		if (!vk_encoder_.active()) {
+			return OK;
+		}
+		size_t slot_index = 0;
+		{
+			std::unique_lock<std::mutex> lock(mutex_);
+			const auto wait_begin = std::chrono::steady_clock::now();
+			cv_not_full_.wait(lock, [this]() { return failed_ || !active_ || finishing_ || !free_slots_.empty(); });
+			const auto wait_end = std::chrono::steady_clock::now();
+			main_wait_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(wait_end - wait_begin).count();
+			if (failed_ || !active_ || finishing_) {
+				return OK;
+			}
+			slot_index = free_slots_.front();
+			free_slots_.pop_front();
+		}
+		FramePacket &packet = frame_pool_[slot_index];
+		packet.video_size = 0;
+		packet.source_bytes = PackedByteArray();
+		packet.direct_ptr = nullptr;
+		packet.direct_bytes = 0;
+		packet.direct_stride = 0;
+		packet.direct_abgr = false;
+		const auto audio_begin = std::chrono::steady_clock::now();
+		for (size_t i = 0; i < audio_ints_per_frame_; ++i) {
+			packet.audio[i] = static_cast<int16_t>(p_audio_frame_block[i] >> 16);
+		}
+		const auto audio_end = std::chrono::steady_clock::now();
+		main_audio_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(audio_end - audio_begin).count();
+		{
+			std::unique_lock<std::mutex> lock(mutex_);
+			const auto wait_begin = std::chrono::steady_clock::now();
+			cv_not_full_.wait(lock, [this]() { return failed_ || !active_ || finishing_ || queue_.size() < kMaxQueuedFrames; });
+			const auto wait_end = std::chrono::steady_clock::now();
+			main_wait_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(wait_end - wait_begin).count();
+			if (failed_ || !active_ || finishing_) {
+				free_slots_.push_back(slot_index);
+				return OK;
+			}
+			if (queue_.size() + 1 > max_queue_) {
+				max_queue_ = queue_.size() + 1;
+			}
+			queue_.push_back(slot_index);
+			enqueued_frames_++;
+		}
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GDFFmpegMovieWriter::_vk_frame_on_render_thread));
+		cv_not_empty_.notify_one();
+		return OK;
+	}
+	if (p_frame_image.is_null() || p_frame_image->is_empty()) {
 		return OK;
 	}
 
@@ -2190,8 +2543,35 @@ void GDFFmpegMovieWriter::_write_end() {
 	}
 	cv_not_empty_.notify_all();
 	cv_not_full_.notify_all();
+	if (vulkan_mode_) {
+		// 让渲染线程把尚未在回调中执行的 GPU 转换帧提交/记录完（写入路径），
+		// 使最后几帧的 timeline semaphore signal 生效，再由写线程 flush。
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			rs->force_sync();
+			if (vk_encoder_.pending_callbacks() > 0) {
+				rs->force_draw(false, 0.0);
+				rs->force_sync();
+			}
+		}
+		vk_encoder_.finish_frames();
+	}
 	if (writer_thread_.joinable()) {
 		writer_thread_.join();
+	}
+	if (vulkan_mode_ && vk_encoder_.active()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			{
+				std::lock_guard<std::mutex> lock(vk_init_mutex_);
+				vk_cleanup_done_ = false;
+			}
+			rs->call_on_render_thread(callable_mp(this, &GDFFmpegMovieWriter::_vk_cleanup_render_thread));
+			{
+				std::unique_lock<std::mutex> lock(vk_init_mutex_);
+				vk_init_cv_.wait(lock, [this]() { return vk_cleanup_done_; });
+			}
+		}
 	}
 	if (sdk_encoder_ != nullptr) {
 		delete sdk_encoder_;
@@ -2211,6 +2591,8 @@ void GDFFmpegMovieWriter::_write_end() {
 		status = " | FAILED: " + fail_reason_ + (sdk_mode_ ? "" : " (ffmpeg exit " + std::to_string(child_exit_status_) + ")");
 	} else if (sdk_mode_) {
 		status = " | libavformat mux ok";
+	} else if (vulkan_mode_) {
+		status = " | libavformat mux ok (vulkan video)";
 	} else if (child_exit_status_ == 0) {
 		status = " | ffmpeg exit 0";
 	} else if (frames == 0 && child_exit_status_ == -1) {
@@ -2220,7 +2602,7 @@ void GDFFmpegMovieWriter::_write_end() {
 	}
 	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] timing: main_copy=" + std::to_string(main_copy_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, main_queue_wait=" + std::to_string(main_wait_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, max_queue=" + std::to_string(max_queue_) + ", worker_pipe_write=" + std::to_string(worker_write_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame" + (sdk_mux_usec_ > 0 ? ", mux=" + std::to_string(sdk_mux_usec_ / 1000.0) + " ms" : "")
 				+ ", data=" + std::to_string(main_data_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, conv=" + std::to_string(main_conv_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, audio=" + std::to_string(main_audio_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame"
-				+ (sdk_mode_ ? ", encode=" + std::to_string(sdk_encode_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, feed_v=" + std::to_string(sdk_feed_video_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, feed_a=" + std::to_string(sdk_feed_audio_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame" : "")).c_str()));
+				+ ((sdk_mode_ || vulkan_mode_) ? ", encode=" + std::to_string(sdk_encode_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, feed_v=" + std::to_string(sdk_feed_video_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame, feed_a=" + std::to_string(sdk_feed_audio_usec_ / 1000.0 / std::max<uint64_t>(1, frames)) + " ms/frame" : "")).c_str()));
 	UtilityFunctions::print(String::utf8(("[GDFFmpegMovie] finished: " + std::to_string(frames) + " frames, " + std::to_string(written_bytes_) + " bytes, " +
 			std::to_string(elapsed) + " s wall (" + std::to_string(throughput) + " fps, " + std::to_string(realtime_pct) + "% of realtime)" +
 			" -> " + output_path_ + status).c_str()));
@@ -2235,6 +2617,36 @@ void GDFFmpegMovieWriter::_writer_loop() {
 			_fail_locked("failed to bind CUDA context to writer thread");
 		}
 	}
+	// Vulkan Video 模式：写线程把 FFmpeg hevc_vulkan 产生的 Annex-B 包和每帧音频
+	// 喂给内嵌的 SdkStreamMuxer；视频包可能滞后 1-2 帧（async 编码），音频按帧独立喂入。
+	auto vk_feed_packets = [&](std::deque<AVPacket *> &p_pkts, std::string &r_err, bool &r_ok) {
+		r_ok = true;
+		for (AVPacket *pkt : p_pkts) {
+			if (pkt == nullptr) {
+				continue;
+			}
+			if (r_ok && !sdk_muxer_opened_) {
+				const auto mux_begin = std::chrono::steady_clock::now();
+				if (!sdk_muxer_.Open(output_path_, true, movie_width_, movie_height_, fps_, mp4_container_, r_err)) {
+					r_ok = false;
+				} else {
+					sdk_muxer_opened_ = true;
+					const auto mux_end = std::chrono::steady_clock::now();
+					sdk_mux_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(mux_end - mux_begin).count();
+				}
+			}
+			const auto fv_begin = std::chrono::steady_clock::now();
+			if (r_ok && pkt->size > 0 && !sdk_muxer_.FeedVideo(pkt->data, size_t(pkt->size), r_err)) {
+				r_ok = false;
+			} else if (r_ok) {
+				written_bytes_ += size_t(pkt->size);
+			}
+			const auto fv_end = std::chrono::steady_clock::now();
+			sdk_feed_video_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(fv_end - fv_begin).count();
+			av_packet_free(&pkt);
+		}
+		p_pkts.clear();
+	};
 	for (;;) {
 		size_t slot_index = 0;
 		bool have_packet = false;
@@ -2262,7 +2674,61 @@ void GDFFmpegMovieWriter::_writer_loop() {
 		const auto write_begin = std::chrono::steady_clock::now();
 		bool ok = true;
 		std::string err;
-		if (sdk_mode_) {
+		if (vulkan_mode_) {
+			AVFrame *fr = vk_encoder_.take_frame();
+			if (fr == nullptr) {
+				// 没有更多的 Vulkan 帧（submit 失败或结束）：跳过该槽位，仅保留失败/结束状态。
+				std::lock_guard<std::mutex> lock(mutex_);
+				free_slots_.push_back(slot_index);
+				if (!failed_ && !finishing_) {
+					_fail_locked("Vulkan Video frame queue ended unexpectedly");
+				}
+				break;
+			}
+			std::deque<AVPacket *> pkts;
+			const auto enc_begin = std::chrono::steady_clock::now();
+			if (!vk_encoder_.encode_frame(fr, pkts, err)) {
+				ok = false;
+			}
+			const auto enc_end = std::chrono::steady_clock::now();
+			sdk_encode_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(enc_end - enc_begin).count();
+			av_frame_free(&fr);
+			if (ok) {
+				vk_feed_packets(pkts, err, ok);
+			}
+			if (ok) {
+				const auto fa_begin = std::chrono::steady_clock::now();
+				if (!sdk_muxer_opened_) {
+					// 视频包尚未到达（async 延迟），先把音频暂存？SdkStreamMuxer 需先 Open；
+					// 因此这里要求至少已打开封装器；如果还没有视频包，说明首帧还没输出，用 Open 延迟到视频包出现（见下：先缓存音频到 pending_audio_for_mux_）。
+					// 简化：若封装器未开，把本帧音频累积到 sdk_muxer_ 的延迟音频缓冲无法直接访问；
+					// 改为在首次打开封装器前不喂音频，而把音频帧数据保存在本槽位不归还，等封装器打开后补喂。
+					// 实际实现：把音频累积到一个待喂队列。
+					pending_vulkan_audio_.push_back(packet.audio);
+				} else if (!sdk_muxer_.FeedAudio(packet.audio.data(), packet.audio.size() / kAudioChannels, err)) {
+					ok = false;
+				}
+				const auto fa_end = std::chrono::steady_clock::now();
+				sdk_feed_audio_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(fa_end - fa_begin).count();
+			}
+			if (ok) {
+				// 若积压了音频（封装器刚打开），先喂完积压。
+				if (sdk_muxer_opened_ && !pending_vulkan_audio_.empty()) {
+					for (auto &a : pending_vulkan_audio_) {
+						if (!sdk_muxer_.FeedAudio(a.data(), a.size() / kAudioChannels, err)) {
+							ok = false;
+							break;
+						}
+					}
+					pending_vulkan_audio_.clear();
+				}
+				const auto write_end = std::chrono::steady_clock::now();
+				worker_write_usec_ += std::chrono::duration_cast<std::chrono::microseconds>(write_end - write_begin).count();
+				written_bytes_ += packet.audio.size() * sizeof(int16_t);
+				written_frames_++;
+				sdk_written_frames_++;
+			}
+		} else if (sdk_mode_) {
 			if (!sdk_initialized_ || sdk_encoder_ == nullptr) {
 				ok = false;
 				err = "NVENC SDK encoder is not initialized";
@@ -2345,6 +2811,40 @@ void GDFFmpegMovieWriter::_writer_loop() {
 		cv_not_full_.notify_one();
 	}
 
+	if (vulkan_mode_) {
+		// Vulkan Video：flush 编码器，取回剩余码流包。
+		if (!failed_ && vk_encoder_.active()) {
+			std::string err;
+			bool ok = true;
+			std::deque<AVPacket *> pkts;
+			if (!vk_encoder_.flush(pkts, err)) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked("Vulkan Video flush failed: " + err);
+			} else {
+				vk_feed_packets(pkts, err, ok);
+				if (!ok) {
+					std::lock_guard<std::mutex> lock(mutex_);
+					_fail_locked("vulkan video mux failed: " + err);
+				}
+			}
+		}
+		// 若之前因视频包延迟积压了音频，封装器已打开后补喂。
+		if (sdk_muxer_opened_ && !pending_vulkan_audio_.empty()) {
+			std::string err;
+			bool ok = true;
+			for (auto &a : pending_vulkan_audio_) {
+				if (!sdk_muxer_.FeedAudio(a.data(), a.size() / kAudioChannels, err)) {
+					ok = false;
+					break;
+				}
+			}
+			pending_vulkan_audio_.clear();
+			if (!ok) {
+				std::lock_guard<std::mutex> lock(mutex_);
+				_fail_locked("vulkan video pending audio mux failed: " + err);
+			}
+		}
+	}
 	if (sdk_mode_ && sdk_initialized_ && sdk_encoder_ != nullptr && !failed_) {
 		std::vector<uint8_t> tail;
 		std::string err;
@@ -2371,7 +2871,7 @@ void GDFFmpegMovieWriter::_writer_loop() {
 			}
 		}
 	}
-	if (sdk_mode_ && sdk_muxer_opened_) {
+	if ((sdk_mode_ || vulkan_mode_) && sdk_muxer_opened_) {
 		if (failed_) {
 			// 录制中途失败：关闭封装器避免泄漏（输出文件不完整）。
 			sdk_muxer_.Close();
