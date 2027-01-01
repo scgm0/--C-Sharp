@@ -1351,12 +1351,23 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	const String extension = path.get_extension().to_lower();
 	const bool mp4_container = extension == "mp4";
 
+	const char *vk_env = std::getenv("GDFF_VULKAN_VIDEO");
+	const bool vk_env_off = vk_env != nullptr && (std::string(vk_env) == "0" || std::string(vk_env) == "off");
+	const bool vk_env_on = vk_env != nullptr && vk_env[0] != '\0' && !vk_env_off;
+
 	auto choose_auto_encoder = [&]() -> std::string {
 		if (chroma == "444") {
 			return probe_encoder(ffmpeg_path_, "h264_nvenc", "yuv444p", "high444p") ? "h264_nvenc" : "libx264";
 		}
-		// 默认优先直连 NVENC SDK 的 hevc_nvenc（HEVC Main10）：速度/画质/体积最优，
-		// 且 SDK 直连已避开 FFmpeg hevc_nvenc 的初始化死锁。
+		// 默认优先 Vulkan Video 零拷贝路径（GPU 内 RGBA8→P010→HEVC Main10 编码）：
+		// 相比 NVENC SDK 省掉写线程的输入拷贝，实测约 2× 吞吐。设备/驱动不可用时
+		// 在下方 _start_vulkan_video() 失败后自动回退 NVENC SDK，再回退 QSV/libx264。
+		// GDFF_VULKAN_VIDEO=0 可强制回到旧的 NVENC SDK 默认路径。
+		if (!vk_env_off) {
+			return "vulkan_video";
+		}
+		// 以下为关闭 Vulkan Video 时的自动选择：优先直连 NVENC SDK 的 hevc_nvenc
+		// （HEVC Main10），SDK 直连已避开 FFmpeg hevc_nvenc 的初始化死锁。
 		if (nvenc_sdk_is_available()) {
 			return "hevc_nvenc";
 		}
@@ -1371,15 +1382,13 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 	if (requested.empty()) {
 		requested = "auto";
 	}
-	const char *vk_env = std::getenv("GDFF_VULKAN_VIDEO");
-	const bool vk_env_on = vk_env != nullptr && vk_env[0] != '\0' && std::string(vk_env) != "0";
 	if (vk_env_on) {
 		requested = "vulkan_video";
 	}
-	const bool vulkan_requested = (requested == "vulkan_video" || requested == "hevc_vulkan");
 	if (requested == "auto") {
 		requested = choose_auto_encoder();
 	}
+	const bool vulkan_requested = (requested == "vulkan_video" || requested == "hevc_vulkan");
 
 	static const char *kKnownEncoders[] = { "vulkan_video", "hevc_vulkan", "h264_nvenc", "hevc_nvenc", "hevc_qsv", "libx264", "libx265" };
 	bool known = false;
@@ -1446,10 +1455,20 @@ Error GDFFmpegMovieWriter::_write_begin(const Vector2i &p_movie_size, uint32_t p
 		if (vk_err == OK) {
 			return OK;
 		}
-		UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] Vulkan Video unavailable, falling back to NVENC SDK: " + vk_init_error_).c_str()));
-		// 回退：直接进 NVENC SDK。
-		encoder_name_ = "hevc_nvenc";
-		use_sdk = true;
+		// 回退：优先 NVENC SDK（HEVC Main10 直连）；无可用 NVENC SDK 时退回 QSV / libx264。
+		if (nvenc_sdk_is_available()) {
+			UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] Vulkan Video unavailable, falling back to NVENC SDK: " + vk_init_error_).c_str()));
+			encoder_name_ = "hevc_nvenc";
+			use_sdk = true;
+		} else if (probe_encoder(ffmpeg_path_, "hevc_qsv", "p010le", "main10")) {
+			UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] Vulkan Video unavailable, falling back to hevc_qsv: " + vk_init_error_).c_str()));
+			encoder_name_ = "hevc_qsv";
+			use_sdk = false;
+		} else {
+			UtilityFunctions::push_warning(String::utf8(("[GDFFmpegMovie] Vulkan Video unavailable, falling back to libx264: " + vk_init_error_).c_str()));
+			encoder_name_ = "libx264";
+			use_sdk = false;
+		}
 	}
 	if (use_sdk) {
 		// h264_nvenc / hevc_nvenc 直接调用 NVENC SDK（参考 OBS obs-nvenc 的实现），

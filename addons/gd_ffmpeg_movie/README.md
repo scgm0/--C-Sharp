@@ -1,6 +1,6 @@
 # GDFFmpegMovie
 
-Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输出为 MKV/MP4。默认 `auto` 优先使用直连 NVENC SDK 的 `hevc_nvenc` 输出 HEVC Main10（10-bit yuv420p10le），兼顾高画质、暗部平滑、高速录制与小体积；NVENC SDK 不可用时回退 Intel QSV 的 `hevc_qsv`，再回退 `libx264`。需要最大兼容性（老播放器、浏览器、Windows 默认解码器）可显式设置 `encoder="h264_nvenc"`。`h264_nvenc` 与 `hevc_nvenc` 现已改为 **直连 NVIDIA NVENC SDK**（参考 OBS `obs-nvenc` 思路自行实现，不走 FFmpeg 的 NVENC 封装），支持 `p1`..`p7` 预设（默认 `p6`）并避开 FFmpeg NVENC 的初始化死锁；码流由扩展内嵌的 libavformat/libavcodec 直接封装为 MP4/MKV（不落临时文件、不依赖 FFmpeg 子进程）；其他编码器仍通过 FFmpeg 子进程完成。
+Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输出为 MKV/MP4。默认 `auto` 优先使用 Vulkan Video 零拷贝路径（`vulkan_video`：GPU 内把主视口 RGBA8 转 P010 后经 FFmpeg `hevc_vulkan` 编码 HEVC Main10，10-bit yuv420p10le，实测约 2× 于 NVENC SDK）；设备/驱动或环境不支持时自动回退直连 NVENC SDK 的 `hevc_nvenc`（HEVC Main10），NVENC SDK 也不可用时回退 Intel QSV 的 `hevc_qsv`，再回退 `libx264`。设置 `GDFF_VULKAN_VIDEO=0` 可强制回到旧的 NVENC SDK 默认路径。需要最大兼容性（老播放器、浏览器、Windows 默认解码器）可显式设置 `encoder="h264_nvenc"`。`h264_nvenc` 与 `hevc_nvenc` 现已改为 **直连 NVIDIA NVENC SDK**（参考 OBS `obs-nvenc` 思路自行实现，不走 FFmpeg 的 NVENC 封装），支持 `p1`..`p7` 预设（默认 `p6`）并避开 FFmpeg NVENC 的初始化死锁；码流由扩展内嵌的 libavformat/libavcodec 直接封装为 MP4/MKV（不落临时文件、不依赖 FFmpeg 子进程）；其他编码器仍通过 FFmpeg 子进程完成。
 
 配合引擎异步读回补丁后，录制速度可超过实时；不装补丁也能用，但受基类同步读回和 CPU 缩放限制，约 19 fps（960×540）。
 
@@ -46,7 +46,7 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `gd_movie_writer/encoder` | `auto` | `auto` / `hevc_nvenc` / `hevc_qsv` / `h264_nvenc` / `vulkan_video` / `libx264` / `libx265`；`auto` 默认优先直连 SDK 的 `hevc_nvenc`（HEVC Main10），SDK 不可用时回退 `hevc_qsv`，再回退 `libx264`；`vulkan_video`（别名 `hevc_vulkan`）走 Vulkan Video 零拷贝路径（GPU 内 RGBA8→P010→Vulkan Video HEVC Main10 编码，需引擎补丁与 NVIDIA Vulkan Video，不可用时自动回退 NVENC SDK）；录制时也可用 `GDFF_VULKAN_VIDEO=1` 临时选择 |
+| `gd_movie_writer/encoder` | `auto` | `auto` / `vulkan_video` / `hevc_nvenc` / `hevc_qsv` / `h264_nvenc` / `libx264` / `libx265`；`auto` 默认优先 `vulkan_video`（Vulkan Video 零拷贝路径：GPU 内 RGBA8→P010→Vulkan Video HEVC Main10 编码，需引擎补丁与 NVIDIA Vulkan Video），不可用时自动回退 NVENC SDK 的 `hevc_nvenc`，再回退 `hevc_qsv`、`libx264`；显式 `hevc_nvenc`/`h264_nvenc` 走 NVENC SDK 直连；`hevc_vulkan` 为 `vulkan_video` 别名；录制时可用 `GDFF_VULKAN_VIDEO=1` 强制选择、`GDFF_VULKAN_VIDEO=0` 强制回到 NVENC SDK 自动选择 |
 | `gd_movie_writer/max_bitrate_kbps` | `12000` | 峰值码率上限（kbps，bufsize 为 2 倍）；复杂画面达到上限，简单画面按质量码率自适应；SDK 模式直接限制 VBR 峰值。默认 12000（较此前 8000 画质进一步提升），需要更小体积可下调到 3000–8000 |
 | `gd_movie_writer/preset` | `p6` | NVENC SDK 编码预设 `p1`..`p7`：p5 最快、p6 均衡、p7 画质最好但最慢；非法值告警后回退 `p6`。仅 SDK 模式（`hevc_nvenc`/`h264_nvenc`）生效 |
 | `gd_movie_writer/aq` | `true` | NVENC 空间自适应量化（spatial AQ，强度 10）。设为 `false` 可显著提升录制速度（1080p60 HEVC 实测 1800 帧 197→234 fps、`encode` 4.32→2.73 ms/帧，约快 15~20%），代价是码率/文件体积约增 5%（9.66→9.95 Mb/s）；同源离线对比 AQ 开/关 PSNR≈53 dB、SSIM≈0.999，画质差异很小。仅 SDK 模式生效；录制时也可用 `GDFF_NV_AQ=0/1` 临时覆盖 |
@@ -54,7 +54,7 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 | `gd_movie_writer/ffmpeg_path` | `ffmpeg` | FFmpeg 路径（PATH 或绝对路径） |
 | `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；Vulkan Video 路径映射为 qualityLevel 0..6；1.0 → 16（高画质），默认 0.75 → 24 |
 
-Vulkan Video 路径相关环境变量：`GDFF_VULKAN_VIDEO=1`（不写项目设置也可启用，`0` 强制关闭）、`GDFF_VK_QUALITY=0..6`（Vulkan Video qualityLevel，默认 0 最快、6 画质最高）、`GDFF_VK_ASYNC_DEPTH`（FFmpeg 编码队列深度，默认 2）。该路径要求：主视口为 RGBA8（非 HDR）、视口尺寸等于录制分辨率（不支持录制中窗口缩放）、设备具备 `VK_KHR_video_queue/video_encode_queue/video_encode_h265/video_maintenance1`（GTX 1650 + 驱动 620.85.02 已验证）；否则自动回退 NVENC SDK 并给出 WARNING。
+Vulkan Video 路径相关环境变量：`GDFF_VULKAN_VIDEO=1`（不写项目设置也可启用）、`GDFF_VULKAN_VIDEO=0`（强制关闭，`auto` 走旧的 NVENC SDK 默认路径）、`GDFF_VK_QUALITY=0..6`（Vulkan Video qualityLevel，默认 0 最快、6 画质最高）、`GDFF_VK_ASYNC_DEPTH`（FFmpeg 编码队列深度，默认 2）。该路径要求：主视口为 RGBA8（非 HDR）、视口尺寸等于录制分辨率（不支持录制中窗口缩放）、设备具备 `VK_KHR_video_queue/video_encode_queue/video_encode_h265/video_maintenance1`（GTX 1650 + 驱动 620.85.02 已验证）；否则自动回退 NVENC SDK 并给出 WARNING。
 
 `editor/movie_writer/movie_file` 需以 `.mkv` 或 `.mp4` 结尾才会选中本扩展；`.avi`/`.png` 仍由 Godot 内置写入器处理。
 
@@ -112,7 +112,8 @@ GODOT_CPP_PATH=~/Godot4/godot-cpp-4.8 ./build.sh
 
 GTX 1650，1920×1080@60，Forward Mobile，独立渲染线程 `thread_model=2`：
 
-- **Vulkan Video 零拷贝路径（路径 A；`GDFF_VULKAN_VIDEO=1`，release 导出包，3600 帧 / 60 s，`GDFF_VK_QUALITY=0`，Dummy 音频）**：**471.5 fps**（7.636 s wall，786% 实时），文件 88.1 MB（10.2 Mb/s）；`worker_pipe_write=2.00 ms/帧`、`encode=1.40`、`feed_v=0.039`、`feed_a=0.53`、`main_copy=0.000`、`main_queue_wait=0.71`、`max_queue=8`；同条件 NVENC SDK（`GDFF_NV_AQ=0`）3600 帧 226.2 fps（15.916 s，87.2 MB，`encode=2.47`、`worker_pipe_write=3.09`、`max_queue=3`）→ **约 2.08× 提升**，瓶颈从写线程 NVENC 拷贝+编码转移到 FFmpeg 编码队列/AAC，并接近纯渲染上限（450–572 fps）。
+- **Vulkan Video 零拷贝路径（路径 A；现为 `auto` 默认；`GDFF_VULKAN_VIDEO=1`，release 导出包，3600 帧 / 60 s，`GDFF_VK_QUALITY=0`，Dummy 音频）**：**471.5 fps**（7.636 s wall，786% 实时），文件 88.1 MB（10.2 Mb/s）；`worker_pipe_write=2.00 ms/帧`、`encode=1.40`、`feed_v=0.039`、`feed_a=0.53`、`main_copy=0.000`、`main_queue_wait=0.71`、`max_queue=8`；同条件 NVENC SDK（`GDFF_NV_AQ=0`）3600 帧 226.2 fps（15.916 s，87.2 MB，`encode=2.47`、`worker_pipe_write=3.09`、`max_queue=3`）→ **约 2.08× 提升**，瓶颈从写线程 NVENC 拷贝+编码转移到 FFmpeg 编码队列/AAC，并接近纯渲染上限（450–572 fps）。
+  - 默认 `auto`（不设任何环境变量）30 帧小测：`encoder=vulkan_video mode=vulkan_video quality=6`（`project.godot` 的 `movie_writer/video_quality=1.0` 映射为 qualityLevel 6，画质优先；追求速度可设 `GDFF_VK_QUALITY=0` 或降低 `video_quality`），`GDFF_VULKAN_VIDEO=0` 则回到 `encoder=hevc_nvenc mode=nvenc_sdk`。
   - 600 帧：`GDFF_VK_QUALITY=0` 348.8 fps（1.720 s，编码日志 `quality=0`）；`quality=6` 293.2 fps（2.046 s）；同条件 NVENC SDK `GDFF_NV_AQ=0` 195.6 fps（3.068 s）。
   - 输出校验：ffprobe `hevc Main 10 / yuv420p10le / 1920×1080 / 60/1 / 3600 帧 / 60.0 s` + AAC LC 48 kHz 立体声；无 `Parameter "tex" is null`、无 VUID。首帧抽样色值与 NVENC 输出对比 PSNR ≈ 39.6 dB、逐像素颜色一致（长时对比帧间画面因游戏模拟非确定性自然发散）。
   - 实现：扩展 `src/vulkan_video.{h,cpp}` 用 `dlopen("libvulkan.so.1")` 操作 Godot 的 `VkDevice`，内嵌 compute shader（`src/vulkan_convert_spv.h`，RGBA8→BT.709 limited 10-bit，与 `yuv_simd.h` 同公式）经引擎 `driver_callback_add_bind` 插入 RDG，把主视口纹理在 GPU 上转为 P010 到自建 `AVVkFrame`（自定义 `AVBufferPool`：P010 multiplane 图 + Y/UV storage buffer + timeline semaphore），用引擎 `add_timeline_wait_bind/add_timeline_signal_bind` 与 FFmpeg `hevc_vulkan`（外部 `AVVulkanDeviceContext` 挂同一 `VkDevice`，同 video encode 队列族 4）同步，码流仍经 `SdkStreamMuxer` 封装。引擎补丁（`get_device_enabled_extensions`、`driver_callback_add_bind`、timeline wait/signal 附加提交、`MovieWriter.set_direct_gpu_frames`、video 扩展与 timeline/sync2/videoMaintenance1 特性启用等）见 `engine_vulkan_video.patch`。
