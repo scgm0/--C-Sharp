@@ -82,9 +82,6 @@ public partial class GlData : Node {
 	private PackedScene _ball;
 	private PackedScene _particles;
 	private PackedScene _tip;
-	private PackedScene _inherited;
-	private PackedScene _ruin;
-	private PackedScene _opportunity;
 
 	public static PackedScene Ball {
 		get => Instance._ball;
@@ -96,18 +93,6 @@ public partial class GlData : Node {
 
 	public static PackedScene Tip {
 		get => Instance._tip;
-	}
-
-	public static PackedScene Opportunity {
-		get => Instance._opportunity;
-	}
-
-	public static PackedScene Inherited {
-		get => Instance._inherited;
-	}
-
-	public static PackedScene Ruin {
-		get => Instance._ruin;
 	}
 
 	/// <summary>当前存活的武者，按出生顺序排列（用于高频遍历与榜单排序）。</summary>
@@ -162,9 +147,6 @@ public partial class GlData : Node {
 		_ball = GD.Load<PackedScene>("res://scenes/ball.tscn");
 		_particles = GD.Load<PackedScene>("res://scenes/particles.tscn");
 		_tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
-		_inherited = GD.Load<PackedScene>("res://scenes/传承.tscn");
-		_ruin = GD.Load<PackedScene>("res://scenes/禁地.tscn");
-		_opportunity = GD.Load<PackedScene>("res://scenes/机缘.tscn");
 		if (OS.HasFeature("movie")) {
 			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
 		}

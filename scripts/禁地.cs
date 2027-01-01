@@ -1,24 +1,24 @@
+using System;
 using Godot;
 
 namespace 球武道.scripts;
 
 /// <summary>
 /// 禁地（传承倒计时归零后由传承转化而来，或出生即禁地）：
-/// 独立场景/脚本，四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、获得半数遗泽攻击并损耗生命；
+/// 四色武者皆可闯入；异阵营闯入被抽走半数资质/修为、获得半数遗泽攻击并损耗生命；
 /// 若闯入但未陨落则禁地覆灭（发出「禁地覆灭」公告并通知机缘发球区投球，携带遗泽快照决定小球初始属性）；
 /// 若武者被吸死则禁地吞噬精魄成长（阵营色混入、成长值++、引力与粒子增强），首次血祭宣告「禁地出世」；
 /// 成长圆满后化形为灰色禁忌之球降世（「禁忌降世」）。
 /// 禁忌之球（「无」）吞噬禁地时直接吸走遗泽增加属性，不触发机缘发球。
+/// 去节点化：不再拥有场景节点，由 BallWorldHost 列表管理并经 RenderingServer 直接绘制（含 RS 粒子）。
 /// </summary>
-public partial class 禁地 : Area2D {
-	private static readonly StringName FillRatioProp = "fill_ratio";
-	private static readonly StringName DisabledProp = "disabled";
-	private static readonly NodePath TimerPath = "计时";
-	private static readonly StringName MatureParam = "mature";
-	private static readonly StringName GrowthParam = "growth";
-	private static readonly StringName WarmTintParam = "warm_tint";
-	private static readonly StringName ColdTintParam = "cold_tint";
-	private static readonly StringName GrowthProgressParam = "progress";
+public sealed class 禁地 {
+	internal const string FillRatioProp = "fill_ratio";
+	internal const string MatureParam = "mature";
+	internal const string GrowthParam = "growth";
+	internal const string WarmTintParam = "warm_tint";
+	internal const string ColdTintParam = "cold_tint";
+	internal const string GrowthProgressParam = "progress";
 
 	private static readonly Color RuinTint = new(0.80f, 0.84f, 0.92f);
 	public static readonly Color RuinAccent = new(0.62f, 0.78f, 1.0f, 0.92f);
@@ -30,139 +30,100 @@ public partial class 禁地 : Area2D {
 	/// <summary>单个刻度点亮后的常驻高亮衰减速度（每秒衰减量）。</summary>
 	private const float GrowthFlashDecay = 1.15f;
 
+	public ulong Id;
+	public Vector2 Position;
 	public 设定.属性值 属性;
 	public string 名字;
 	/// <summary>禁地始终属于独立阵营「禁地/无」。</summary>
 	public string 身份 = RuinIdentity;
 
+	internal FieldVisual Visual;
+	internal bool Removed;
+
 	/// <summary>禁地吞噬陨落武者成长后的阶段（0=尚未出世）。</summary>
 	public int 成长阶段 => _growth;
 
 	private int _计时;
-	private MeshInstance2D _meshInstance2D;
-	private MeshInstance2D _meshInstance2D2;
-	private ShaderMaterial _timerMaterial;
-	private MeshInstance2D _auraNode;
-	private ShaderMaterial _auraMaterial;
-	private MeshInstance2D _growthRingNode;
-	private ShaderMaterial _growthRingMaterial;
 	private float _growthFlashPulse;
 	private float _growthFlashTime = 99f;
-	private Area2D _gravityArea;
-	private CollisionShape2D _collisionShape;
-	private CollisionShape2D _areaCollisionShape;
-	private GpuParticles2D _particles;
-	private Tween _timerTween;
 	private bool _depleting;
 	private bool _announcementDimmed;
 	private int _growth;
 	private Color _baseModulate = RuinTint;
 	private Color _factionModulate = RuinAccent;
+	/// <summary>白色方块（MeshInstance2D）的 alpha：首次成长后降为 0.5。</summary>
+	internal float SquareAlpha = 0.5f;
+	/// <summary>原 GPUParticles2D 状态：首次成长（_growth==1）后开始发射，此后每次成长 +2 粒（上限 37）。</summary>
+	internal bool ParticlesEmitting;
+	internal int ParticlesAmount = 5;
+	/// <summary>原 Area2D 引力强度（仅记录，未在 OnePhysics 中模拟）。</summary>
+	internal float Gravity = 0f;
+
+	internal int 计时 => _计时;
+	internal bool Depleting => _depleting;
+	internal bool AnnouncementDimmed => _announcementDimmed;
+	internal int Growth => _growth;
+	internal float GrowthFlashPulse => _growthFlashPulse;
+	internal float GrowthFlashTime => _growthFlashTime;
+	internal Color BaseModulate => _baseModulate;
+	internal Color FactionModulate => _factionModulate;
+	internal float GrowthProgress => Mathf.Clamp(_growth / (float)MaxGrowth, 0f, 1f);
+	internal Color RingModulate => new(RuinAccent.R, RuinAccent.G, RuinAccent.B, 0.82f);
+
+	/// <summary>初始化（对应原 _Ready）。由宿主在创建时调用。</summary>
+	internal void Init() {
+		身份 = RuinIdentity;
+		_factionModulate = RuinAccent;
+		_baseModulate = RuinTint;
+		_计时 = 0;
+		_growth = 0;
+		SquareAlpha = 1f;
+		ParticlesEmitting = false;
+		ParticlesAmount = 5;
+		Gravity = 0f;
+		_growthFlashPulse = 0f;
+		_growthFlashTime = 99f;
+		_announcementDimmed = false;
+		_depleting = false;
+		Removed = false;
+	}
 
 	/// <summary>公告聚焦期间压低非目标禁地的视觉权重，不改动阵营色本身。</summary>
 	public void SetAnnouncementDim(bool dim) {
 		if (_announcementDimmed == dim) return;
 		_announcementDimmed = dim;
-		ApplyModulate();
 	}
 
-	private void ApplyModulate() {
-		Modulate = _announcementDimmed
-			? new Color(_baseModulate.R * 0.62f, _baseModulate.G * 0.64f, _baseModulate.B * 0.70f, _baseModulate.A * 0.82f)
-			: _baseModulate;
-	}
-
-	private void UpdateTimerVisuals() {
-		float fill = _计时 / 100.0f;
-		float growthProgress = Mathf.Clamp(_growth / (float)MaxGrowth, 0f, 1f);
-		if (_timerMaterial is not null) {
-			_timerMaterial.SetShaderParameter(FillRatioProp, fill);
+	/// <summary>进度环闪烁衰减（对应原 _Process）。仅在未暂停的渲染帧由宿主调用。</summary>
+	internal void Tick(float dt) {
+		if (_growthFlashPulse <= 0f) return;
+		_growthFlashTime += dt * GrowthFlashDecay;
+		if (_growthFlashTime >= 1f) {
+			_growthFlashTime = 99f;
+			_growthFlashPulse = 0f;
+			return;
 		}
-		if (_auraMaterial is not null) {
-			_auraMaterial.SetShaderParameter(MatureParam, 1.0f);
-			_auraMaterial.SetShaderParameter(GrowthParam, growthProgress);
-			_auraMaterial.SetShaderParameter(WarmTintParam, _factionModulate);
-		}
-		if (_growthRingMaterial is not null) {
-			_growthRingMaterial.SetShaderParameter(GrowthProgressParam, growthProgress);
-		}
-		if (_growthRingNode is not null) {
-			bool showRing = !_depleting;
-			if (_growthRingNode.Visible != showRing) _growthRingNode.Visible = showRing;
-		}
-		if (_meshInstance2D2 is not null) {
-			_meshInstance2D2.Modulate = new Color(RuinAccent.R, RuinAccent.G, RuinAccent.B, 0.82f);
-		}
+		_growthFlashPulse = 1f - _growthFlashTime;
 	}
 
 	/// <summary>禁地成长进度环：点亮当前刻度并触发一圈常驻弱闪烁（确定性，无随机）。</summary>
 	private void RefreshGrowthFlash(float pulse, float elapsed) {
 		_growthFlashPulse = pulse;
 		_growthFlashTime = elapsed;
-		if (_growthRingMaterial is not null) {
-			_growthRingMaterial.SetShaderParameter("flash_slot", (float)(_growth - 1));
-			_growthRingMaterial.SetShaderParameter("flash_pulse", pulse);
-		}
-		if (pulse > 0f) SetProcess(true);
-	}
-
-	public override void _Process(double delta) {
-		if (_growthRingMaterial is null) return;
-		if (_growthFlashPulse <= 0f) {
-			if (_growthFlashTime >= 1f) SetProcess(false);
-			return;
-		}
-		float dt = (float)delta;
-		_growthFlashTime += dt * GrowthFlashDecay;
-		if (_growthFlashTime >= 1f) {
-			_growthFlashTime = 99f;
-			_growthFlashPulse = 0f;
-			_growthRingMaterial.SetShaderParameter("flash_slot", -1.0f);
-			_growthRingMaterial.SetShaderParameter("flash_pulse", 0.0f);
-			SetProcess(false);
-			return;
-		}
-		float pulse = 1f - _growthFlashTime;
-		_growthFlashPulse = pulse;
-		_growthRingMaterial.SetShaderParameter("flash_pulse", pulse);
 	}
 
 	public AnnouncementSubjectSnapshot CreateAnnouncementSubject(AnnouncementRole role = AnnouncementRole.Ruin, string displayName = null) {
 		return new AnnouncementSubjectSnapshot {
-			InstanceId = GetInstanceId(),
+			InstanceId = Id,
 			Generation = 1,
 			EntityGeneration = _growth + 1,
 			Name = displayName ?? 名字 ?? "",
 			RealmName = "禁地",
 			FactionColor = _baseModulate,
 			Role = role,
-			SnapshotPosition = GlobalPosition,
+			SnapshotPosition = Position,
 			IsBuilding = true
 		};
-	}
-
-	public override void _Ready() {
-		_meshInstance2D = GetNode<MeshInstance2D>("MeshInstance2D");
-		_meshInstance2D2 = GetNode<MeshInstance2D>("MeshInstance2D2");
-		_timerMaterial = (ShaderMaterial)_meshInstance2D2.Material;
-		_auraNode = GetNodeOrNull<MeshInstance2D>("Aura");
-		_auraMaterial = _auraNode?.Material as ShaderMaterial;
-		_growthRingNode = GetNodeOrNull<MeshInstance2D>("GrowthRing");
-		_growthRingMaterial = _growthRingNode?.Material as ShaderMaterial;
-		_gravityArea = GetNode<Area2D>("Area2D");
-		_collisionShape = GetNode<CollisionShape2D>("CollisionShape2D");
-		_areaCollisionShape = GetNode<CollisionShape2D>("Area2D/CollisionShape2D");
-		_particles = GetNode<GpuParticles2D>("GPUParticles2D");
-		身份 = RuinIdentity;
-		_factionModulate = RuinAccent;
-		_baseModulate = RuinTint;
-		if (_auraMaterial is not null) {
-			_auraMaterial.SetShaderParameter(ColdTintParam, RuinAccent);
-		}
-		// 禁地不再有阵营倒计时环：清晰度/填充直接归零，成长进度由 GrowthRing 呈现。
-		_计时 = 0;
-		ApplyModulate();
-		UpdateTimerVisuals();
 	}
 
 	private static double SafeValue(double? value, double fallback = 0.0) {
@@ -192,13 +153,12 @@ public partial class 禁地 : Area2D {
 	private void AbsorbForbidden(Ball ball) {
 		if (_depleting) return;
 		_depleting = true;
-		if (_timerTween is not null && _timerTween.IsValid()) _timerTween.Kill();
 		double aptitude = SafeValue(属性.资质);
 		double attack = SafeValue(属性.攻击);
 		double life = SafeValue(属性.生命);
 		var ruinSnapshot = CreateAnnouncementSubject(AnnouncementRole.Ruin);
 		var tabooSnapshot = ball.CreateAnnouncementSubject(AnnouncementRole.Killer);
-		string ruinColor = _meshInstance2D2.Modulate.ToHtml();
+		string ruinColor = RingModulate.ToHtml();
 		DisableAndFree();
 		if (aptitude != 0.0) ball.应用属性(设定.属性名.资质, aptitude);
 		if (attack != 0.0) ball.应用属性(设定.属性名.攻击, attack);
@@ -231,10 +191,9 @@ public partial class 禁地 : Area2D {
 		if (ball.生命 > 0) {
 			// 闯入但未陨落：禁地覆灭（公告与日志合并为一条）；每次禁地覆灭机缘发球区投一颗球（携带遗泽快照）。
 			_depleting = true;
-			if (_timerTween is not null && _timerTween.IsValid()) _timerTween.Kill();
 			var ruinSnapshot = CreateAnnouncementSubject(AnnouncementRole.Ruin);
 			var ballSnapshot = ball.CreateAnnouncementSubject(AnnouncementRole.Killer);
-			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
+			string ruinColor = RingModulate.ToHtml();
 			DisableAndFree();
 			// 覆灭禁地的奖励：闯入者修为上限减少 2%，上限更低意味着突破门槛更低、更易突破（向上取整，至少 1，保底保留 1 点上限）。
 			double capBefore = ball.修为上限;
@@ -251,7 +210,7 @@ public partial class 禁地 : Area2D {
 				Cultivation = SafeValue(属性.修为),
 				Life = SafeValue(属性.生命),
 				Attack = SafeValue(属性.攻击),
-				Color = _meshInstance2D2.Modulate
+				Color = RingModulate
 			};
 			GlData.NotifyRuinCollapsed(legacy);
 			return;
@@ -262,7 +221,6 @@ public partial class 禁地 : Area2D {
 		int realm = (int)ball.境界;
 		_baseModulate = (_factionModulate + ball.BodyColor) / 2f;
 		_factionModulate = _baseModulate;
-		ApplyModulate();
 		double oldAptitude = SafeValue(属性.资质);
 		double oldCultivation = SafeValue(属性.修为);
 		double oldLife = SafeValue(属性.生命);
@@ -277,25 +235,25 @@ public partial class 禁地 : Area2D {
 		};
 		_growth = Mathf.Min(_growth + 1, MaxGrowth);
 		if (_growth == 1) {
-			_meshInstance2D.Modulate = _meshInstance2D.Modulate with { A = 0.5f };
-			_gravityArea.Gravity = -5.0f;
-			_particles.Emitting = true;
+			SquareAlpha = 0.5f;
+			Gravity = -5.0f;
+			ParticlesEmitting = true;
+			ParticlesAmount = 5;
 		} else {
-			_gravityArea.Gravity = Mathf.Max(_gravityArea.Gravity - 1.0f, -12.0f);
-			_particles.Amount = Mathf.Min(_particles.Amount + 2, 37);
+			Gravity = Mathf.Max(Gravity - 1.0f, -12.0f);
+			ParticlesAmount = Mathf.Min(ParticlesAmount + 2, 37);
 		}
 		RefreshGrowthFlash(1.0f, 0f);
-		ball.死($"陨落于[color={_meshInstance2D2.Modulate.ToHtml()}][b]【{名字}】[/b][/color]之禁地", DeathFxStyle.Ruin, _meshInstance2D2.Modulate);
-		UpdateTimerVisuals();
+		ball.死($"陨落于[color={RingModulate.ToHtml()}][b]【{名字}】[/b][/color]之禁地", DeathFxStyle.Ruin, RingModulate);
 		if (_growth == 1) {
-			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
-			string ruinColor = _meshInstance2D2.Modulate.ToHtml();
+			VisualFx.Breakthrough(Position, RingModulate);
+			string ruinColor = RingModulate.ToHtml();
 			// 合并「出世」公告与「吞噬…孕育出世」日志为一条。
 			GlData.Announce(
 				$"[color={ruinColor}][b]【{名字}】[/b][/color]之禁地吞噬[color={ball.BodyColor.ToHtml()}][b]{ball.名字}【{ball.RealmName}】[/b][/color]，孕育出世了",
 				AnnouncementKind.RuinBorn, CreateAnnouncementSubject(AnnouncementRole.Ruin));
 		} else if (_growth == MaxGrowth) {
-			VisualFx.Breakthrough(GlobalPosition, _meshInstance2D2.Modulate);
+			VisualFx.Breakthrough(Position, RingModulate);
 			RuinAvatarDescend();
 		}
 	}
@@ -303,8 +261,7 @@ public partial class 禁地 : Area2D {
 	/// <summary>成长圆满：禁地化形为灰色禁忌之球降世，并作为事件「禁忌降世」公告。</summary>
 	private void RuinAvatarDescend() {
 		if (_depleting) return;
-		_depleting = true;
-		Vector2 pos = GlobalPosition;
+		Vector2 pos = Position;
 		var inherit = 属性;
 		string ruinName = 名字;
 		// 禁忌之球沿用禁地（原武者小球）的名字，不再另起随机名。
@@ -323,14 +280,7 @@ public partial class 禁地 : Area2D {
 
 	private void DisableAndFree() {
 		_depleting = true;
-		if (_timerTween is not null && _timerTween.IsValid()) _timerTween.Kill();
-		if (IsInsideTree()) {
-			AnnouncementRegistry.MarkGone(GetInstanceId(), 1, GlobalPosition);
-		}
-		SetDeferred(DisabledProp, true);
-		if (_collisionShape is not null) _collisionShape.SetDeferred(DisabledProp, true);
-		if (_areaCollisionShape is not null) _areaCollisionShape.SetDeferred(DisabledProp, true);
-		if (_particles is not null) _particles.Emitting = false;
-		QueueFree();
+		AnnouncementRegistry.MarkGone(Id, 1, Position);
+		Removed = true;
 	}
 }

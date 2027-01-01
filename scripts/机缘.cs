@@ -4,12 +4,14 @@ using Godot;
 namespace 球武道.scripts;
 
 /// <summary>
-/// 机缘：由机缘发球区小球落入出生格后，在机缘出生点当前所在位置生成的可拾取资源。
+/// 机缘：由机缘发球区小球落入出生格后，在机缘出生点当前所在位置生成的可拾取资源（无节点，由 BallWorldHost 列表管理并直接经 RenderingServer 绘制）。
 /// 普通机缘（白色）：携带发球区小球累计的绝对属性数值，按绝对值增幅应用。
-/// 百分比机缘（彩色，方案2）：禁忌之球陨落时由发球区彩色球生成，拾取后按武者小球自身当前属性的一定百分比提升。
+/// 百分比机缘（彩色，方案2）：禁忌之球陨落时由发球区彩色球生成，拾取后按武者小球自身属性的一定百分比提升。
 /// 与机缘出生点彼此独立（出生点继续被小球撞动，机缘留在原地）；任意武者小球碰到即拾取并获得对应增幅。
 /// </summary>
-public partial class 机缘 : Area2D {
+public sealed class 机缘 {
+	public ulong Id;
+	public Vector2 Position;
 	public double 灵机数值 { get; private set; }
 	public double 慧根数值 { get; private set; }
 	public double 续命数值 { get; private set; }
@@ -17,13 +19,16 @@ public partial class 机缘 : Area2D {
 	public double 攻击数值 { get; private set; }
 	public bool 百分比 { get; private set; }
 
+	internal FieldVisual Visual;
+
 	private float _time;
 	private bool _picked;
 	private bool _announcementDimmed;
-	private MeshInstance2D _halo;
-	private MeshInstance2D _ring;
-	private MeshInstance2D _core;
-	private static readonly Color AnnouncementDimColor = new(0.62f, 0.64f, 0.70f, 0.82f);
+	public static readonly Color AnnouncementDimColor = new(0.62f, 0.64f, 0.70f, 0.82f);
+
+	public bool Picked => _picked;
+	public bool AnnouncementDimmed => _announcementDimmed;
+	public float Time => _time;
 
 	/// <summary>机缘不再以单一「类型」决定效果：五类属性各自独立，任意非零项都会生效；名称按实际携带的属性集合生成。</summary>
 	public void Setup(double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent = false) {
@@ -35,6 +40,17 @@ public partial class 机缘 : Area2D {
 		百分比 = isPercent;
 	}
 
+	/// <summary>公告聚焦期间参与压暗：机缘不是公告目标时整体变暗，公告结束后恢复基础色（普通白 / 百分比彩色由每帧着色决定）。</summary>
+	public void SetAnnouncementDim(bool dim) {
+		if (_announcementDimmed == dim) return;
+		_announcementDimmed = dim;
+	}
+
+	public void Tick(float dt) {
+		if (_picked) return;
+		_time += dt;
+	}
+
 	private string CollectionName() {
 		var names = new System.Collections.Generic.List<string>(4);
 		if (灵机数值 > 0.0) names.Add("灵机");
@@ -42,46 +58,6 @@ public partial class 机缘 : Area2D {
 		if (续命数值 > 0.0) names.Add("续命");
 		if (凝脉数值 > 0.0) names.Add("凝脉");
 		return names.Count > 0 ? string.Join("·", names) : "机缘";
-	}
-
-	public override void _Ready() {
-		// 碰撞层/掩码与监测开关已写入 scenes/机缘.tscn 根节点。
-		_halo = GetNode<MeshInstance2D>("Halo");
-		_ring = GetNode<MeshInstance2D>("Ring");
-		_core = GetNodeOrNull<MeshInstance2D>("Core");
-	}
-
-	/// <summary>公告聚焦期间参与压暗：机缘不是公告目标时整体变暗，公告结束后恢复基础色（普通白 / 百分比彩色由 _Process 持续着色）。</summary>
-	public void SetAnnouncementDim(bool dim) {
-		if (_announcementDimmed == dim) return;
-		_announcementDimmed = dim;
-		if (百分比) {
-			// 百分比机缘的彩色由 _Process 的 ApplyBaseTint 负责（压暗只降亮度），这里只记录状态。
-			return;
-		}
-		Modulate = dim ? AnnouncementDimColor : Colors.White;
-	}
-
-	public override void _Process(double delta) {
-		if (_picked) return;
-		_time += (float)delta;
-		if (_ring is not null) _ring.Rotation = _time * 0.8f;
-		if (_halo is not null) _halo.Scale = Vector2.One * (0.34f + 0.04f * Mathf.Sin(_time * 2.2f));
-		if (百分比) {
-			Color rainbow = OpportunityZone.RainbowColor(_time);
-			Color tint = _announcementDimmed
-				? new Color(rainbow.R * 0.62f, rainbow.G * 0.64f, rainbow.B * 0.70f, 1f)
-				: rainbow;
-			ApplyTint(tint);
-		} else if (!_announcementDimmed) {
-			// 普通白色机缘：由根节点 Modulate 负责压暗/恢复，子节点保持白色。
-		}
-	}
-
-	private void ApplyTint(Color tint) {
-		if (_halo is not null) _halo.Modulate = new Color(tint.R, tint.G, tint.B, 0.55f);
-		if (_ring is not null) _ring.Modulate = new Color(tint.R, tint.G, tint.B, 0.95f);
-		if (_core is not null) _core.Modulate = new Color(tint.R, tint.G, tint.B, 1f);
 	}
 
 	public void OnBallEntered(Ball ball) {
@@ -92,8 +68,7 @@ public partial class 机缘 : Area2D {
 
 		// 百分比机缘使用彩虹色拾取反馈。
 		Color fxColor = 百分比 ? OpportunityZone.RainbowColor(_time) : Colors.White;
-		VisualFx.Pickup(GlobalPosition, fxColor);
-		QueueFree();
+		VisualFx.Pickup(Position, fxColor);
 	}
 
 	private void ApplyTo(Ball ball) {

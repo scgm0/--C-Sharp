@@ -184,12 +184,12 @@ public static class AnnouncementRegistry {
 				position = buildingState.LastPosition;
 				if (buildingState.Dead || buildingState.Gone) return true;
 			}
-			// 实例在树且未排队销毁 → 实时跟随（成长中同一个 Area2D 持续更新位置/颜色）；
-			// 已经释放但尚未收到 MarkGone 的极端情况仍视为存活，不误报「已消失」。
-			if (GodotObject.InstanceFromId(snapshot.InstanceId) is Node2D building &&
-				GodotObject.IsInstanceValid(building) && building.IsInsideTree() && !building.IsQueuedForDeletion()) {
-				liveNode = building;
-				position = building.GlobalPosition;
+			// 场景物件已去节点化（非 Node/ObjectID）：改为在 BallWorld 宿主表中按稳定 id 查实时位置/存活。
+			// 仍然存活则实时跟随（成长中持续更新位置/颜色）；找不到且尚未收到 MarkGone 的极端情况仍视为存活。
+			if (BallWorld.TryGetFieldPosition(snapshot.InstanceId, out Vector2 fieldPos, out bool fieldAlive)) {
+				position = fieldPos;
+				alive = fieldAlive;
+				return true;
 			}
 			alive = true;
 			return true;

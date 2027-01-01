@@ -237,6 +237,7 @@ public partial class 决斗场 : Node2D {
 				gameplayRoot.QueueFree();
 			}
 			BallWorld.DestroyNonFighters(_fighters);
+			BallWorld.ClearFieldObjects();
 			_worldRoot = null;
 			_arenaVisible = true;
 		} else {
@@ -282,6 +283,7 @@ public partial class 决斗场 : Node2D {
 		}
 		BallWorld.DestroyNonFighters(_fighters);
 		BallWorld.DestroyWorldWalls();
+		BallWorld.ClearFieldObjects();
 		_worldRoot = null;
 		if (_titleLabel is not null) _titleLabel.Visible = true;
 		if (_statusLabel is not null) _statusLabel.Visible = true;

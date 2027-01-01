@@ -4,7 +4,9 @@ using Arch.Core;
 using Godot;
 using RecursiveAI.OnePhysics;
 using RecursiveAI.OnePhysics.Physics2D;
+using RecursiveAI.OnePhysics.Fields;
 using Vector2D = RecursiveAI.OneMath.Vector2D;
+using Vector3D = RecursiveAI.OneMath.Vector3D;
 using Vector2F = RecursiveAI.OneMath.Vector2F;
 
 namespace 球武道.scripts;
@@ -32,6 +34,59 @@ public static class BallWorld {
 	public static void DestroyWorldWalls() => Host?.DestroyWorldWalls();
 	public static void DestroyNonFighters(ICollection<Ball> keep) => Host?.DestroyNonFighters(keep);
 	public static float GetStringWidth(string text, int fontSize) => Host?.GetStringWidth(text, fontSize) ?? text.Length * fontSize;
+
+	public static bool IsFieldWorldValid() => Host is not null && Host.IsFieldWorldValid();
+	public static void SpawnOpportunity(Vector2 pos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent)
+		=> Host?.SpawnOpportunity(pos, 灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
+	public static void SpawnInheritance(Vector2 pos, string 名字, string 身份, 设定.属性值 属性, double Duration)
+		=> Host?.SpawnInheritance(pos, 名字, 身份, 属性, Duration);
+	public static void SpawnRuin(Vector2 pos, string 名字, 设定.属性值 属性)
+		=> Host?.SpawnRuin(pos, 名字, 属性);
+	public static void SetFieldAnnouncementDim(bool hasAnnouncement, IReadOnlyList<AnnouncementSubjectSnapshot> subjects)
+		=> Host?.SetFieldAnnouncementDim(hasAnnouncement, subjects);
+	public static bool TryGetFieldPosition(ulong id, out Vector2 pos, out bool alive) {
+		if (Host is not null) return Host.TryGetFieldPosition(id, out pos, out alive);
+		pos = default;
+		alive = false;
+		return false;
+	}
+	public static void ClearFieldObjects() => Host?.ClearFieldObjects();
+}
+
+/// <summary>
+/// 场景物件（机缘/传承/禁地）的渲染与粒子状态；由 BallWorldHost 创建/驱动/释放。
+/// 全部使用持久 CanvasItem RID：每帧只 Clear + AddMesh/AddParticles，不持有任何场景节点。
+/// </summary>
+internal sealed class FieldVisual {
+	public Rid RingRid, CoreRid;            // 机缘 z=0
+	public Rid AuraRid, SquareRid, TimerRid, GrowthRingRid, ParticleLayerRid; // 传承/禁地 z=-1
+	public Rid ParticleRid;                 // 禁地 GPUParticles2D 等价
+	public ShaderMaterial RingMat = null!, CoreMat = null!;
+	public ShaderMaterial AuraMat = null!, TimerMat = null!, GrowthRingMat = null!;
+	public bool LastEmitting;
+	public int LastAmount = -1;
+	public bool HasLastPosition;
+	public Vector2 LastPosition;
+	public float LastTimerValue = -1f;
+	public float LastGrowthValue = -1f;
+	public int LastFlashGrowth = -2;
+	public float LastFlashPulse = -1f;
+	// 禁地的 OnePhysics 引力场（Gravity < 0 时创建；成长更新 Strength，销毁时释放）
+	public Field GravityField;
+	public float LastGravity;
+
+	public void Dispose() {
+		if (GravityField.IsValid) GravityField.Destroy();
+		GravityField = default;
+		LastGravity = 0f;
+		if (ParticleRid.IsValid) RenderingServer.FreeRid(ParticleRid);
+		ParticleRid = default;
+		foreach (Rid rid in new[] { RingRid, CoreRid, AuraRid, SquareRid, TimerRid, GrowthRingRid, ParticleLayerRid }) {
+			if (rid.IsValid) RenderingServer.FreeRid(rid);
+		}
+		RingRid = CoreRid = AuraRid = SquareRid = TimerRid = GrowthRingRid = ParticleLayerRid = default;
+		RingMat = CoreMat = AuraMat = TimerMat = GrowthRingMat = null!;
+	}
 }
 
 /// <summary>
@@ -43,6 +98,26 @@ public static class BallWorld {
 public partial class BallWorldHost : Node2D {
 	private struct BallComp {
 		public Ball Ball;
+		public Body Body;
+		public Vector2 SyncedPos;
+		public Vector2 SyncedVel;
+		public float SyncedMass;
+	}
+
+	// ECS 组件：死亡延迟清理计时（替代原宿主 _dead 列表）
+	private struct DeadComp {
+		public float Remaining;
+	}
+
+	// ECS 组件：场景物件（机缘/传承/禁地）引用，替代宿主三列表
+	private struct OpportunityComp {
+		public 机缘 Obj;
+	}
+	private struct InheritanceComp {
+		public 传承 Obj;
+	}
+	private struct RuinComp {
+		public 禁地 Obj;
 	}
 
 	private const int MaxInstances = 256;
@@ -173,10 +248,21 @@ void fragment() {
 		public string RealmText = "";
 		public string AgeText = "";
 		public int RealmFontSize = -1;
-		public Rid NameRid, RealmRid, AgeRid;
+		public bool Taboo;
+		public Color BodyColor;
+		public Rid TextRid;
+		public Rid TextParentRid;
+		public Color LastModulate;
+		public bool HasLastModulate;
 	}
 	private readonly Dictionary<Ball, BallRenderCache> _renderCache = new(256);
-	private int _renderStamp;
+	private struct VisibleBall {
+		public Ball Ball;
+		public byte Group; // 0 = _group0，1 = _group1（展示）
+		public Color Modulate;
+		public Color BodyMod;
+	}
+	private readonly List<VisibleBall> _visible = new(256);
 
 	private sealed class RenderGroup {
 		public float[] GlowBuf = null!;
@@ -194,22 +280,43 @@ void fragment() {
 	private Arch.Core.World _ecs = null!;
 	private PhysicsWorld2D _physics = null!;
 	private QueryDescription _ballQuery;
+	private QueryDescription _deadQuery;
+	private QueryDescription _opportunityQuery;
+	private QueryDescription _inheritanceQuery;
+	private QueryDescription _ruinQuery;
 	private readonly Material2D _mat = new(0f, 1f, 0f);
 
 	private readonly Dictionary<Body, Ball> _bodyToBall = new(256);
-	private readonly Dictionary<Ball, Body> _ballBody = new(256);
 	private readonly Dictionary<Ball, Entity> _ballEntity = new(256);
-	private readonly Dictionary<Ball, Vector2> _syncedPos = new(256);
-	private readonly Dictionary<Ball, Vector2> _syncedVel = new(256);
-	private readonly List<Ball> _balls = new(256);
+	private int _ballCount;
+	private readonly List<Ball> _ballScratch = new(256);
+	private readonly List<Ball> _deadScratch = new(16);
+	private readonly List<Entity> _fieldRemoveScratch = new(16);
 	private readonly List<(Ball owner, Ball other)> _contacts = new(64);
-	private readonly List<(Ball ball, float remaining)> _dead = new(16);
+	private readonly List<(Ball owner, Ball other)> _contactScratch = new(64);
 	private readonly List<Action> _deferred = new(8);
+	private readonly List<Action> _deferredScratch = new(8);
+	private ChunkForEach<BallComp> _pushChunk = null!;
+	private ChunkForEach<BallComp> _syncChunk = null!;
+	private const float FixedStep = 1f / 60f;
+	private float _accum;
 	private readonly List<Ball> _oppContacts = new(8);
 	private readonly HashSet<Ball> _oppSeen = new(16);
 	private readonly List<Body> _worldWalls = new(8);
 	private readonly List<Body> _duelWalls = new(8);
 	private Body _oppPointBody;
+
+	private readonly Dictionary<ulong, Entity> _fieldEntity = new(16);
+	private const ulong FieldIdBase = 0x800000000000UL;
+	private ulong _nextFieldId;
+	private bool _fieldsFrozen;
+	private Shader _fieldCircleShader = null!, _fieldRuinAuraShader = null!, _fieldGrowthRingShader = null!;
+	private QuadMesh _fieldRingQuad = null!, _fieldCoreQuad = null!, _fieldAuraQuad = null!, _fieldSquareQuad = null!, _fieldTimerQuad = null!, _fieldGrowthRingQuad = null!;
+	private Texture2D _fieldLightTex = null!;
+	private Rid _fieldParticleMeshRid;
+	private ParticleProcessMaterial _fieldRuinParticleMat = null!;
+	private Curve _fieldParticleCurve = null!;
+	private CurveTexture _fieldParticleCurveTex = null!;
 
 	private Main _main = null!;
 	private RigidBody2D _opportunityPoint = null!;
@@ -244,11 +351,17 @@ void fragment() {
 	}
 
 	public void Initialize(Main main, RigidBody2D opportunityPoint, StaticBody2D gameplayRoot) {
+		_pushChunk = PushDirtyChunk;
+		_syncChunk = SyncBackChunk;
 		_main = main;
 		_opportunityPoint = opportunityPoint;
 		_gameplayRoot = gameplayRoot;
 		_ecs = Arch.Core.World.Create();
 		_ballQuery = new QueryDescription().WithAll<BallComp>();
+		_deadQuery = new QueryDescription().WithAll<BallComp, DeadComp>();
+		_opportunityQuery = new QueryDescription().WithAll<OpportunityComp>();
+		_inheritanceQuery = new QueryDescription().WithAll<InheritanceComp>();
+		_ruinQuery = new QueryDescription().WithAll<RuinComp>();
 		_physics = new PhysicsWorld2D(new WorldOptions2D {
 			LengthUnit = new LengthUnit(0.01),
 			Gravity = new Vector2F(0f, 0f),
@@ -272,6 +385,7 @@ void fragment() {
 			};
 		}
 		InitializeRendering();
+		InitializeFieldObjects();
 		_initialized = true;
 	}
 
@@ -322,24 +436,28 @@ void fragment() {
 		if (ball is null) return;
 		Entity e = _ecs.Create(new BallComp { Ball = ball });
 		_ballEntity[ball] = e;
-		_balls.Add(ball);
+		_ballCount++;
 		ball.Stage = BallStage.World;
-		EnsureBody(ball);
+		ref BallComp comp = ref _ecs.Get<BallComp>(e);
+		EnsureBody(ref comp);
 	}
 
-	private void EnsureBody(Ball ball) {
-		if (_ballBody.ContainsKey(ball)) return;
-		if (!ball.IsAlive || ball.Freeze) return;
+	private void EnsureBody(ref BallComp comp) {
+		if (comp.Body.IsValid) return;
+		Ball ball = comp.Ball;
+		if (ball is null || !ball.IsAlive || ball.Freeze) return;
 		Vector2 p = ball.Position;
 		Vector2 v = ball.Velocity;
 		Body body = _physics.AddCircle(BallRadius, new Vector2D(p.X, p.Y), BodyType.Dynamic, _mat, density: 1f);
-		body.SetMass(Mathf.Max(ball.Mass, 0.001f));
+		float mass = Mathf.Max(ball.Mass, 0.001f);
+		body.SetMass(mass);
 		body.Constraints = RigidbodyConstraints.FreezeRotation;
 		body.SetLinearVelocity(new Vector2F(v.X, v.Y));
-		_ballBody[ball] = body;
+		comp.Body = body;
+		comp.SyncedPos = p;
+		comp.SyncedVel = v;
+		comp.SyncedMass = mass;
 		_bodyToBall[body] = ball;
-		_syncedPos[ball] = p;
-		_syncedVel[ball] = v;
 		body.OnCollisionEnter += c => OnBallContact(ball, c.Other);
 	}
 
@@ -350,22 +468,33 @@ void fragment() {
 		}
 	}
 
-	private void RemoveBody(Ball ball) {
-		if (!_ballBody.TryGetValue(ball, out Body body)) return;
-		_ballBody.Remove(ball);
-		_syncedPos.Remove(ball);
-		_syncedVel.Remove(ball);
+	private void RemoveBody(ref BallComp comp, Ball ball) {
+		Body body = comp.Body;
+		comp.Body = default;
+		comp.SyncedPos = default;
+		comp.SyncedVel = default;
+		comp.SyncedMass = 0f;
+		if (!body.IsValid) return;
 		if (_bodyToBall.TryGetValue(body, out var mapped) && ReferenceEquals(mapped, ball)) {
 			_bodyToBall.Remove(body);
 		}
-		if (body.IsValid) body.Destroy();
+		body.Destroy();
+	}
+
+	private void RemoveBody(Ball ball) {
+		if (ball is null) return;
+		if (!_ballEntity.TryGetValue(ball, out Entity e)) return;
+		ref BallComp comp = ref _ecs.Get<BallComp>(e);
+		RemoveBody(ref comp, ball);
 	}
 
 	public void NotifyDeath(Ball ball) {
 		if (ball is null) return;
 		RemoveBody(ball);
 		_contacts.RemoveAll(c => ReferenceEquals(c.owner, ball) || ReferenceEquals(c.other, ball));
-		_dead.Add((ball, 2f));
+		if (_ballEntity.TryGetValue(ball, out Entity de) && !_ecs.Has<DeadComp>(de)) {
+			_ecs.Add(de, new DeadComp { Remaining = 2f });
+		}
 	}
 
 	public void QueueDeferred(Action action) {
@@ -373,77 +502,97 @@ void fragment() {
 	}
 
 	public void DestroyNonFighters(ICollection<Ball> keep) {
-		for (int i = _balls.Count - 1; i >= 0; i--) {
-			Ball ball = _balls[i];
-			if (ball.Stage != BallStage.World) continue;
-			if (keep is not null && keep.Contains(ball)) continue;
+		_deadScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				Ball ball = comps[i].Ball;
+				if (ball is null || ball.Stage != BallStage.World) continue;
+				if (keep is not null && keep.Contains(ball)) continue;
+				_deadScratch.Add(ball);
+			}
+		}
+		for (int i = 0; i < _deadScratch.Count; i++) {
+			Ball ball = _deadScratch[i];
 			ball.MarkRemoved();
 			GlData.UnregisterBall(ball);
 			DestroyBall(ball);
 		}
+		_deadScratch.Clear();
 	}
 
 	private void DestroyBall(Ball ball) {
+		if (ball is null) return;
+		ball.ReleaseAllTipRids();
 		if (_renderCache.TryGetValue(ball, out var rc)) {
-			if (rc.NameRid.IsValid) RenderingServer.FreeRid(rc.NameRid);
-			if (rc.RealmRid.IsValid) RenderingServer.FreeRid(rc.RealmRid);
-			if (rc.AgeRid.IsValid) RenderingServer.FreeRid(rc.AgeRid);
+			if (rc.TextRid.IsValid) RenderingServer.FreeRid(rc.TextRid);
+			rc.TextRid = default;
+			rc.TextParentRid = default;
 			_renderCache.Remove(ball);
 		}
-		if (ball is null) return;
 		RemoveBody(ball);
 		if (_ballEntity.TryGetValue(ball, out Entity e)) {
 			_ballEntity.Remove(ball);
 			_ecs.Destroy(e);
+			_ballCount--;
 		}
-		_syncedPos.Remove(ball);
-		_syncedVel.Remove(ball);
-		_balls.Remove(ball);
-		_dead.RemoveAll(d => ReferenceEquals(d.ball, ball));
 	}
 
 	// ---------------------------------------------------------------- simulation
 
 	private void PushDirty() {
-		_ecs.Query(in _ballQuery, (ref BallComp comp) => {
-			Ball ball = comp.Ball;
-			if (ball is null) return;
+		_ecs.Query<BallComp>(in _ballQuery, _pushChunk);
+	}
+
+	private void PushDirtyChunk(Span<BallComp> comps) {
+		for (int i = 0; i < comps.Length; i++) {
+			ref BallComp c = ref comps[i];
+			Ball ball = c.Ball;
+			if (ball is null) continue;
 			if (!ball.IsAlive || ball.Freeze) {
-				RemoveBody(ball);
-				return;
+				RemoveBody(ref c, ball);
+				continue;
 			}
-			if (!_ballBody.TryGetValue(ball, out Body body)) {
-				EnsureBody(ball);
-				return;
+			if (!c.Body.IsValid) {
+				EnsureBody(ref c);
+				continue;
 			}
-			if (!_syncedPos.TryGetValue(ball, out Vector2 sp) || sp != ball.Position) {
-				body.SetPosition(new Vector2D(ball.Position.X, ball.Position.Y));
-				_syncedPos[ball] = ball.Position;
+			Vector2 pos = ball.Position;
+			if (c.SyncedPos != pos) {
+				c.Body.SetPosition(new Vector2D(pos.X, pos.Y));
+				c.SyncedPos = pos;
 			}
-			if (!_syncedVel.TryGetValue(ball, out Vector2 sv) || sv != ball.Velocity) {
-				body.SetLinearVelocity(new Vector2F(ball.Velocity.X, ball.Velocity.Y));
-				_syncedVel[ball] = ball.Velocity;
+			Vector2 vel = ball.Velocity;
+			if (c.SyncedVel != vel) {
+				c.Body.SetLinearVelocity(new Vector2F(vel.X, vel.Y));
+				c.SyncedVel = vel;
 			}
-			if (Mathf.Abs(body.Mass - ball.Mass) > 0.0001f) {
-				body.SetMass(Mathf.Max(ball.Mass, 0.001f));
+			float mass = Mathf.Max(ball.Mass, 0.001f);
+			if (Mathf.Abs(c.SyncedMass - mass) > 0.0001f) {
+				c.Body.SetMass(mass);
+				c.SyncedMass = mass;
 			}
-		});
+		}
 	}
 
 	private void SyncBackFromPhysics() {
-		_ecs.Query(in _ballQuery, (ref BallComp comp) => {
-			Ball ball = comp.Ball;
-			if (ball is null) return;
-			if (!_ballBody.TryGetValue(ball, out Body body)) return;
-			Vector2D p = body.Position;
-			Vector2F v = body.LinearVelocity;
+		_ecs.Query<BallComp>(in _ballQuery, _syncChunk);
+	}
+
+	private void SyncBackChunk(Span<BallComp> comps) {
+		for (int i = 0; i < comps.Length; i++) {
+			ref BallComp c = ref comps[i];
+			Ball ball = c.Ball;
+			if (ball is null || !c.Body.IsValid) continue;
+			Vector2D p = c.Body.Position;
+			Vector2F v = c.Body.LinearVelocity;
 			Vector2 pos = new((float)p.X, (float)p.Y);
 			Vector2 vel = new((float)v.X, (float)v.Y);
 			ball.Position = pos;
 			ball.Velocity = vel;
-			_syncedPos[ball] = pos;
-			_syncedVel[ball] = vel;
-		});
+			c.SyncedPos = pos;
+			c.SyncedVel = vel;
+		}
 	}
 
 	public override void _PhysicsProcess(double delta) {
@@ -452,41 +601,42 @@ void fragment() {
 		float dt = (float)delta;
 		if (dt <= 0f) return;
 		if (ProfEnabled) _swPhys.Restart();
-		PushDirty();
-		if (!SkipPhysics) _physics.Step(dt);
-		SyncBackFromPhysics();
-
-		// 处理球-球接触事件（每个 body 自己的 OnCollisionEnter 各触发一次，等价原 Godot BodyEntered）。
-		if (_contacts.Count > 0) {
-			int count = _contacts.Count;
-			var snapshot = count <= 16 ? _contacts.ToArray() : new (Ball, Ball)[count];
-			if (count > 16) _contacts.CopyTo(snapshot);
-			_contacts.Clear();
-			for (int i = 0; i < count; i++) {
-				var (owner, other) = snapshot[i];
-				if (owner is null || other is null) continue;
-				if (!owner.IsAlive || !other.IsAlive) continue;
-				owner.OnBallEntered(other);
-			}
+		_accum += dt;
+		float maxAccum = FixedStep * 4f;
+		if (_accum > maxAccum) _accum = maxAccum;
+		if (_accum + 1e-5f < FixedStep) _accum = FixedStep - 1e-5f;
+		int steps = 0;
+		while (_accum + 1e-5f >= FixedStep && steps < 4) {
+			PushDirty();
+			if (!SkipPhysics) _physics.Step(FixedStep);
+			SyncBackFromPhysics();
+			ProcessContacts();
+			_accum -= FixedStep;
+			steps++;
 		}
 
 		// 属性提示动画推进（与原 Ball._PhysicsProcess 一致）。
-		for (int i = 0; i < _balls.Count; i++) {
-			Ball ball = _balls[i];
-			if (ball.HasTips) ball.UpdateTips(dt);
-		}
-
-		// 死亡 2 秒后清理（原 FreeAfterDelay）。
-		for (int i = _dead.Count - 1; i >= 0; i--) {
-			var entry = _dead[i];
-			float remain = entry.remaining - dt;
-			if (remain <= 0f) {
-				_dead.RemoveAt(i);
-				DestroyBall(entry.ball);
-			} else {
-				_dead[i] = (entry.ball, remain);
+		foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				Ball ball = comps[i].Ball;
+				if (ball is not null && ball.HasTips) ball.UpdateTips(dt);
 			}
 		}
+
+		// 死亡 2 秒后清理（原 FreeAfterDelay）：DeadComp 组件计时，到期收集后销毁。
+		_deadScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _deadQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			Span<DeadComp> deads = chunk.GetUsedSpan<DeadComp>();
+			for (int i = 0; i < deads.Length; i++) {
+				ref DeadComp d = ref deads[i];
+				d.Remaining -= dt;
+				if (d.Remaining <= 0f) _deadScratch.Add(comps[i].Ball);
+			}
+		}
+		for (int i = 0; i < _deadScratch.Count; i++) DestroyBall(_deadScratch[i]);
+		_deadScratch.Clear();
 
 		// 机缘出生点：碰撞事件 → 年度馈赠；位置同步回节点（GetOpportunityPointPosition）。
 		if (_oppContacts.Count > 0) {
@@ -509,49 +659,82 @@ void fragment() {
 		if (ProfEnabled) { _swPhys.Stop(); _statPhys += _swPhys.Elapsed.TotalMilliseconds; }
 
 		if (_deferred.Count > 0) {
-			var actions = _deferred.ToArray();
+			_deferredScratch.Clear();
+			int n = _deferred.Count;
+			for (int i = 0; i < n; i++) _deferredScratch.Add(_deferred[i]);
 			_deferred.Clear();
-			for (int i = 0; i < actions.Length; i++) actions[i]?.Invoke();
+			for (int i = 0; i < n; i++) _deferredScratch[i]?.Invoke();
+		}
+	}
+
+	private void ProcessContacts() {
+		// 处理球-球接触事件（每个 body 自己的 OnCollisionEnter 各触发一次，等价原 Godot BodyEntered）。
+		if (_contacts.Count == 0) return;
+		int count = _contacts.Count;
+		_contactScratch.Clear();
+		for (int i = 0; i < count; i++) _contactScratch.Add(_contacts[i]);
+		_contacts.Clear();
+		for (int i = 0; i < count; i++) {
+			var (owner, other) = _contactScratch[i];
+			if (owner is null || other is null) continue;
+			if (!owner.IsAlive || !other.IsAlive) continue;
+			owner.OnBallEntered(other);
 		}
 	}
 
 	private void DetectStationaryInteractions() {
 		if (_main is null || !GodotObject.IsInstanceValid(_main)) return;
-		Node? map = _main.地图;
-		if (map is null || !GodotObject.IsInstanceValid(map) || !map.IsInsideTree()) return;
-		var children = map.GetChildren();
-		if (children.Count == 0) return;
-		int ballCount = _balls.Count;
-		for (int ci = 0; ci < children.Count; ci++) {
-			Node child = children[ci];
-			if (child is 机缘 opp) {
-				if (opp.IsQueuedForDeletion()) continue;
-				Vector2 op = opp.GlobalPosition;
-				const float reach = 26f + BallRadius;
-				float reach2 = reach * reach;
+		if (_ballCount == 0) return;
+		// 收集世界阶段的球（ECS Chunk 批量遍历），事件回调在查询外执行以避免结构变更。
+		_ballScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				Ball ball = comps[i].Ball;
+				if (ball is not null && ball.IsAlive && ball.Stage == BallStage.World) _ballScratch.Add(ball);
+			}
+		}
+		int ballCount = _ballScratch.Count;
+		if (ballCount == 0) return;
+		const float reach = 26f + BallRadius;
+		float reach2 = reach * reach;
+		foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+			Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+			for (int oi = 0; oi < comps.Length; oi++) {
+				机缘 opp = comps[oi].Obj;
+				if (opp is null || opp.Picked) continue;
+				Vector2 op = opp.Position;
 				for (int bi = 0; bi < ballCount; bi++) {
-					Ball ball = _balls[bi];
-					if (!ball.IsAlive || ball.Stage != BallStage.World) continue;
+					Ball ball = _ballScratch[bi];
 					if (ball.Position.DistanceSquaredTo(op) <= reach2) opp.OnBallEntered(ball);
 				}
-			} else if (child is 传承 inherit) {
-				if (inherit.IsQueuedForDeletion()) continue;
-				Vector2 cp = inherit.GlobalPosition;
+			}
+		}
+		foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+			Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+			for (int ii = 0; ii < comps.Length; ii++) {
+				传承 inherit = comps[ii].Obj;
+				if (inherit is null || inherit.Removed || inherit.Depleting) continue;
+				Vector2 cp = inherit.Position;
 				for (int bi = 0; bi < ballCount; bi++) {
-					Ball ball = _balls[bi];
-					if (!ball.IsAlive || ball.Stage != BallStage.World) continue;
+					Ball ball = _ballScratch[bi];
 					if (CircleIntersectsRect(ball.Position, cp, 10f, 10f)) inherit.OnBallEntered(ball);
 				}
-			} else if (child is 禁地 ruin) {
-				if (ruin.IsQueuedForDeletion()) continue;
-				Vector2 cp = ruin.GlobalPosition;
+			}
+		}
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int ri = 0; ri < comps.Length; ri++) {
+				禁地 ruin = comps[ri].Obj;
+				if (ruin is null || ruin.Removed || ruin.Depleting) continue;
+				Vector2 cp = ruin.Position;
 				for (int bi = 0; bi < ballCount; bi++) {
-					Ball ball = _balls[bi];
-					if (!ball.IsAlive || ball.Stage != BallStage.World) continue;
+					Ball ball = _ballScratch[bi];
 					if (CircleIntersectsRect(ball.Position, cp, 10f, 10f)) ruin.OnBallEntered(ball);
 				}
 			}
 		}
+		_ballScratch.Clear();
 	}
 
 	private static bool CircleIntersectsRect(Vector2 center, Vector2 rectCenter, float halfW, float halfH) {
@@ -633,6 +816,7 @@ void fragment() {
 	private static Rid CreateCanvasRid(Rid parentCanvasRid, Rid materialRid, int zIndex) {
 		Rid rid = RenderingServer.CanvasItemCreate();
 		RenderingServer.CanvasItemSetParent(rid, parentCanvasRid);
+		RenderingServer.CanvasItemSetInterpolated(rid, false);
 		RenderingServer.CanvasItemSetZIndex(rid, zIndex);
 		if (materialRid.IsValid) RenderingServer.CanvasItemSetMaterial(rid, materialRid);
 		RenderingServer.CanvasItemSetVisible(rid, true);
@@ -650,12 +834,616 @@ void fragment() {
 		return _font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize).X;
 	}
 
+
+	// ---------------------------------------------------------------- field objects (机缘 / 传承 / 禁地)
+	// 无节点场景物件：数据类（机缘/传承/禁地）在宿主列表里，视觉/粒子全部由 RenderingServer 直接绘制。
+
+	private ulong AllocateFieldId() => FieldIdBase | (++_nextFieldId) | 1UL;
+
+	/// <summary>创建共享的着色器/网格/纹理/粒子资源；仅供 Initialize 调用一次。</summary>
+	private void InitializeFieldObjects() {
+		Shader? circle = GD.Load<Shader>("res://assets/circle.gdshader");
+		_fieldCircleShader = circle ?? new Shader { Code = CircleShaderCode };
+		Shader? aura = GD.Load<Shader>("res://assets/ruin_aura.gdshader");
+		_fieldRuinAuraShader = aura ?? new Shader { Code = RuinAuraShaderCode };
+		Shader? growth = GD.Load<Shader>("res://assets/growth_ring.gdshader");
+		_fieldGrowthRingShader = growth ?? new Shader { Code = GrowthRingShaderCode };
+
+		_fieldRingQuad = new QuadMesh { Size = new Vector2(46f, 46f) };
+		_fieldCoreQuad = new QuadMesh { Size = new Vector2(22f, 22f) };
+		_fieldAuraQuad = new QuadMesh { Size = new Vector2(132f, 132f) };
+		_fieldSquareQuad = new QuadMesh { Size = new Vector2(20f, 20f) };
+		_fieldTimerQuad = new QuadMesh { Size = new Vector2(40f, 40f) };
+		_fieldGrowthRingQuad = new QuadMesh { Size = new Vector2(58f, 58f) };
+		_fieldLightTex = GD.Load<Texture2D>("res://assets/2d_circle_light.png");
+
+		_fieldParticleCurve = new Curve();
+		_fieldParticleCurve.AddPoint(new Vector2(0f, 0f), 0f, 0f);
+		_fieldParticleCurve.AddPoint(new Vector2(1f, 1f), 0f, 0f);
+		_fieldParticleCurveTex = new CurveTexture { Curve = _fieldParticleCurve };
+		_fieldRuinParticleMat = new ParticleProcessMaterial {
+			ParticleFlagDisableZ = true,
+			EmissionShape = ParticleProcessMaterial.EmissionShapeEnum.Ring,
+			EmissionRingAxis = new Vector3(0f, 0f, 1f),
+			EmissionRingHeight = 40f,
+			EmissionRingRadius = 40f,
+			EmissionRingInnerRadius = 20f,
+			EmissionRingConeAngle = 90f,
+			OrbitVelocityMin = 0.15f,
+			OrbitVelocityMax = 0.5f,
+			OrbitVelocityCurve = _fieldParticleCurveTex,
+			Gravity = Vector3.Zero,
+			RadialAccelMin = -120f,
+			RadialAccelMax = -120f,
+			RadialAccelCurve = _fieldParticleCurveTex,
+			ScaleMin = 0.035f,
+			ScaleMax = 0.075f
+		};
+
+		// 2D 粒子渲染网格：与 GPUParticles2D 在 256×256 纹理下的默认网格一致（±128、UV、6 索引、2D 顶点）
+		_fieldParticleMeshRid = RenderingServer.MeshCreate();
+		var arr = new Godot.Collections.Array();
+		arr.Resize((int)RenderingServer.ArrayType.Max);
+		arr[(int)RenderingServer.ArrayType.Vertex] = new[] { new Vector2(-128f, -128f), new Vector2(128f, -128f), new Vector2(128f, 128f), new Vector2(-128f, 128f) };
+		arr[(int)RenderingServer.ArrayType.TexUV] = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f) };
+		arr[(int)RenderingServer.ArrayType.Index] = new[] { 0, 1, 2, 0, 2, 3 };
+		RenderingServer.MeshAddSurfaceFromArrays(_fieldParticleMeshRid, RenderingServer.PrimitiveType.Triangles, arr, null, null, RenderingServer.ArrayFormat.FlagUse2DVertices);
+	}
+
+	private static Rid CreateFieldCanvas(Rid parent, int zIndex, int drawIndex, Rid materialRid) {
+		Rid rid = RenderingServer.CanvasItemCreate();
+		RenderingServer.CanvasItemSetParent(rid, parent);
+		RenderingServer.CanvasItemSetInterpolated(rid, false);
+		RenderingServer.CanvasItemSetZIndex(rid, zIndex);
+		RenderingServer.CanvasItemSetDrawIndex(rid, drawIndex);
+		if (materialRid.IsValid) RenderingServer.CanvasItemSetMaterial(rid, materialRid);
+		RenderingServer.CanvasItemSetVisible(rid, true);
+		return rid;
+	}
+
+	private ShaderMaterial CreateCircleFieldMat(float outer, float inner, float blur, float fill) {
+		var mat = new ShaderMaterial { Shader = _fieldCircleShader };
+		mat.SetShaderParameter("outer_radius", outer);
+		mat.SetShaderParameter("inner_radius", inner);
+		mat.SetShaderParameter("turn", 0f);
+		mat.SetShaderParameter("blur", blur);
+		mat.SetShaderParameter("fill_ratio", fill);
+		return mat;
+	}
+
+	private ShaderMaterial CreateAuraFieldMat(float mature, float growth, Color warm) {
+		var mat = new ShaderMaterial { Shader = _fieldRuinAuraShader };
+		mat.SetShaderParameter("mature", mature);
+		mat.SetShaderParameter("growth", growth);
+		mat.SetShaderParameter("warm_tint", warm);
+		mat.SetShaderParameter("cold_tint", 禁地.RuinAccent);
+		mat.SetShaderParameter("intensity", 1f);
+		return mat;
+	}
+
+	private ShaderMaterial CreateGrowthRingFieldMat() {
+		var mat = new ShaderMaterial { Shader = _fieldGrowthRingShader };
+		mat.SetShaderParameter("progress", 0f);
+		mat.SetShaderParameter("flash_slot", -1f);
+		mat.SetShaderParameter("flash_pulse", 0f);
+		return mat;
+	}
+
+	private FieldVisual CreateOpportunityVisual() {
+		var v = new FieldVisual();
+		Rid parent = GetCanvasItem();
+		v.RingMat = CreateCircleFieldMat(0.72f, 0.9f, 0.04f, 1f);
+		v.CoreMat = CreateCircleFieldMat(0f, 0.62f, 0.18f, 1f);
+		v.RingRid = CreateFieldCanvas(parent, 0, 1000, v.RingMat.GetRid());
+		v.CoreRid = CreateFieldCanvas(parent, 0, 1001, v.CoreMat.GetRid());
+		return v;
+	}
+
+	private FieldVisual CreateInheritanceVisual(传承 b) {
+		var v = new FieldVisual();
+		Rid parent = GetCanvasItem();
+		v.AuraMat = CreateAuraFieldMat(0f, 0f, b.FactionModulate);
+		v.TimerMat = CreateCircleFieldMat(0.8f, 0.92f, 0.05f, b.计时进度 / 100f);
+		v.AuraRid = CreateFieldCanvas(parent, -1, 2000, v.AuraMat.GetRid());
+		v.SquareRid = CreateFieldCanvas(parent, -1, 2001, default);
+		v.TimerRid = CreateFieldCanvas(parent, -1, 2002, v.TimerMat.GetRid());
+		v.LastTimerValue = b.计时进度;
+		return v;
+	}
+
+	private FieldVisual CreateRuinVisual(禁地 b) {
+		var v = new FieldVisual();
+		Rid parent = GetCanvasItem();
+		v.AuraMat = CreateAuraFieldMat(1f, 0f, b.FactionModulate);
+		v.TimerMat = CreateCircleFieldMat(0.8f, 0.92f, 0.05f, 0f);
+		v.GrowthRingMat = CreateGrowthRingFieldMat();
+		v.AuraRid = CreateFieldCanvas(parent, -1, 3000, v.AuraMat.GetRid());
+		v.SquareRid = CreateFieldCanvas(parent, -1, 3001, default);
+		v.TimerRid = CreateFieldCanvas(parent, -1, 3002, v.TimerMat.GetRid());
+		v.GrowthRingRid = CreateFieldCanvas(parent, -1, 3003, v.GrowthRingMat.GetRid());
+		v.ParticleLayerRid = CreateFieldCanvas(parent, -1, 3004, default);
+
+		if (_fieldParticleMeshRid.IsValid) {
+			Rid p = RenderingServer.ParticlesCreate();
+			RenderingServer.ParticlesSetMode(p, RenderingServer.ParticlesMode.Mode2D);
+			RenderingServer.ParticlesSetDrawPasses(p, 1);
+			RenderingServer.ParticlesSetDrawPassMesh(p, 0, _fieldParticleMeshRid);
+			RenderingServer.ParticlesSetProcessMaterial(p, _fieldRuinParticleMat.GetRid());
+			RenderingServer.ParticlesSetAmount(p, b.ParticlesAmount);
+			RenderingServer.ParticlesSetEmitting(p, false);
+			RenderingServer.ParticlesSetSpeedScale(p, 1.0);
+			RenderingServer.ParticlesSetLifetime(p, 1.0);
+			RenderingServer.ParticlesSetFixedFps(p, 30);
+			RenderingServer.ParticlesSetInterpolate(p, true);
+			RenderingServer.ParticlesSetFractionalDelta(p, true);
+			RenderingServer.ParticlesSetPreProcessTime(p, 0.0);
+			RenderingServer.ParticlesSetExplosivenessRatio(p, 0f);
+			RenderingServer.ParticlesSetRandomnessRatio(p, 0f);
+			RenderingServer.ParticlesSetUseLocalCoordinates(p, false);
+			RenderingServer.ParticlesSetOneShot(p, false);
+			RenderingServer.ParticlesSetDrawOrder(p, RenderingServer.ParticlesDrawOrder.Lifetime);
+			v.ParticleRid = p;
+			v.LastEmitting = false;
+			v.LastAmount = b.ParticlesAmount;
+		}
+		return v;
+	}
+
+	public bool IsFieldWorldValid() => _initialized;
+
+	public void SpawnOpportunity(Vector2 pos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent) {
+		if (!_initialized) return;
+		var obj = new 机缘 { Id = AllocateFieldId(), Position = pos };
+		obj.Setup(灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
+		obj.Visual = CreateOpportunityVisual();
+		Entity e = _ecs.Create(new OpportunityComp { Obj = obj });
+		_fieldEntity[obj.Id] = e;
+	}
+
+	public void SpawnInheritance(Vector2 pos, string 名字, string 身份, 设定.属性值 属性, double Duration) {
+		if (!_initialized) return;
+		QueueDeferred(() => {
+			if (!_initialized) return;
+			var obj = new 传承 {
+				Id = AllocateFieldId(), Position = pos, 名字 = 名字, 身份 = 身份, 属性 = 属性, Duration = Duration
+			};
+			obj.Init();
+			if (obj.Removed) return;
+			obj.Visual = CreateInheritanceVisual(obj);
+			Entity e = _ecs.Create(new InheritanceComp { Obj = obj });
+			_fieldEntity[obj.Id] = e;
+		});
+	}
+
+	public void SpawnRuin(Vector2 pos, string 名字, 设定.属性值 属性) {
+		if (!_initialized) return;
+		var obj = new 禁地 { Id = AllocateFieldId(), Position = pos, 名字 = 名字, 属性 = 属性 };
+		obj.Init();
+		obj.Visual = CreateRuinVisual(obj);
+		Entity e = _ecs.Create(new RuinComp { Obj = obj });
+		_fieldEntity[obj.Id] = e;
+	}
+
+	private static bool IsFieldTarget(bool hasAnnouncement, IReadOnlyList<AnnouncementSubjectSnapshot> subjects, ulong id) {
+		if (!hasAnnouncement || subjects is null) return false;
+		for (int j = 0; j < subjects.Count; j++) {
+			if (subjects[j].IsBuilding && subjects[j].InstanceId == id) return true;
+		}
+		return false;
+	}
+
+	public void SetFieldAnnouncementDim(bool hasAnnouncement, IReadOnlyList<AnnouncementSubjectSnapshot> subjects) {
+		foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+			Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+			for (int i = 0; i < comps.Length; i++) comps[i].Obj?.SetAnnouncementDim(hasAnnouncement);
+		}
+		foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+			Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				传承 obj = comps[i].Obj;
+				if (obj is null) continue;
+				obj.SetAnnouncementDim(hasAnnouncement && !IsFieldTarget(hasAnnouncement, subjects, obj.Id));
+			}
+		}
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				禁地 obj = comps[i].Obj;
+				if (obj is null) continue;
+				obj.SetAnnouncementDim(hasAnnouncement && !IsFieldTarget(hasAnnouncement, subjects, obj.Id));
+			}
+		}
+	}
+
+	public bool TryGetFieldPosition(ulong id, out Vector2 pos, out bool alive) {
+		if (id != 0 && _fieldEntity.TryGetValue(id, out Entity e) && _ecs.IsAlive(e)) {
+			if (_ecs.Has<OpportunityComp>(e)) {
+				机缘 opp = _ecs.Get<OpportunityComp>(e).Obj;
+				if (opp is not null && !opp.Picked) { pos = opp.Position; alive = true; return true; }
+			} else if (_ecs.Has<InheritanceComp>(e)) {
+				传承 inh = _ecs.Get<InheritanceComp>(e).Obj;
+				if (inh is not null && !inh.Removed) { pos = inh.Position; alive = true; return true; }
+			} else if (_ecs.Has<RuinComp>(e)) {
+				禁地 ruin = _ecs.Get<RuinComp>(e).Obj;
+				if (ruin is not null && !ruin.Removed) { pos = ruin.Position; alive = true; return true; }
+			}
+		}
+		pos = default;
+		alive = false;
+		return false;
+	}
+
+	public void ClearFieldObjects() {
+		_fieldRemoveScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+			Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				comps[i].Obj?.Visual?.Dispose();
+				if (comps[i].Obj is not null) comps[i].Obj.Visual = null;
+				_fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+			Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				comps[i].Obj?.Visual?.Dispose();
+				if (comps[i].Obj is not null) comps[i].Obj.Visual = null;
+				_fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				comps[i].Obj?.Visual?.Dispose();
+				if (comps[i].Obj is not null) comps[i].Obj.Visual = null;
+				_fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		for (int i = 0; i < _fieldRemoveScratch.Count; i++) _ecs.Destroy(_fieldRemoveScratch[i]);
+		_fieldRemoveScratch.Clear();
+		_fieldEntity.Clear();
+	}
+
+	/// <summary>禁地成长导致 Gravity 变化时，创建/更新/销毁对应的 OnePhysics 引力场（等价原 Area2D 引力空间）。</summary>
+	private void UpdateRuinGravity(禁地 b, FieldVisual v) {
+		float want = b.Gravity;
+		if (want == v.LastGravity) return;
+		v.LastGravity = want;
+		if (want < 0f) {
+			// 原 Godot Area2D point 引力：a = g * unit_dist^2 / |v|^2（unit_dist=40，r=60）；在此像素单位世界下
+			// 显式 Strength/Radius 均为世界单位：Strength = g * 1600，Falloff InverseSquare，Center=禁地位置。
+			var def = new FieldDefinition {
+				Kind = FieldKind.Point,
+				Center = new Vector3D(b.Position.X, b.Position.Y, 0f),
+				Strength = want * 1600f,
+				Radius = 60f,
+				Falloff = FieldFalloff.InverseSquare,
+				Softening = 1f,
+				Acceleration = true
+			};
+			if (v.GravityField.IsValid) {
+				Field gf = v.GravityField;
+				gf.Definition = def;
+				v.GravityField = gf;
+			} else {
+				v.GravityField = _physics.AddField(def);
+			}
+		} else if (v.GravityField.IsValid) {
+			v.GravityField.Destroy();
+			v.GravityField = default;
+		}
+	}
+
+	/// <summary>每帧推进场景物件状态并清理已拾取/消失的对象（渲染帧调用，暂停时只做清理）。</summary>
+	private void UpdateFieldObjects(float dt) {
+		_fieldsFrozen = GetTree().Paused || (_main?.地图 is not null && GodotObject.IsInstanceValid(_main.地图) && (_main.地图.ProcessMode == ProcessModeEnum.Disabled || !_main.地图.CanProcess()));
+		if (!_fieldsFrozen) {
+			foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+				Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+				for (int i = 0; i < comps.Length; i++) comps[i].Obj?.Tick(dt);
+			}
+			foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+				Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+				for (int i = 0; i < comps.Length; i++) comps[i].Obj?.Tick(dt);
+			}
+			foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+				Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+				for (int i = 0; i < comps.Length; i++) comps[i].Obj?.Tick(dt);
+			}
+		}
+		// 禁地引力场创建/更新/销毁（成长可能发生在物理回调中，与 _fieldsFrozen 无关）。
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				禁地 ruin = comps[i].Obj;
+				if (ruin is null || ruin.Removed || ruin.Depleting) continue;
+				if (ruin.Visual is not null) UpdateRuinGravity(ruin, ruin.Visual);
+			}
+		}
+		// 清理已拾取/消失的场景物件（先收集，查询外销毁实体并释放视觉 RID）。
+		_fieldRemoveScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+			Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				if (comps[i].Obj is null || comps[i].Obj.Picked) _fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		if (_fieldRemoveScratch.Count > 0) DestroyFieldEntities(_fieldRemoveScratch);
+		_fieldRemoveScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+			Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				if (comps[i].Obj is null || comps[i].Obj.Removed || comps[i].Obj.Depleting) _fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		if (_fieldRemoveScratch.Count > 0) DestroyFieldEntities(_fieldRemoveScratch);
+		_fieldRemoveScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				if (comps[i].Obj is null || comps[i].Obj.Removed || comps[i].Obj.Depleting) _fieldRemoveScratch.Add(chunk.Entities[i]);
+			}
+		}
+		if (_fieldRemoveScratch.Count > 0) DestroyFieldEntities(_fieldRemoveScratch);
+		_fieldRemoveScratch.Clear();
+	}
+
+	private void DestroyFieldEntities(List<Entity> entities) {
+		for (int i = 0; i < entities.Count; i++) {
+			Entity e = entities[i];
+			if (!_ecs.IsAlive(e)) continue;
+			ulong id = 0;
+			if (_ecs.Has<OpportunityComp>(e)) { var o = _ecs.Get<OpportunityComp>(e).Obj; id = o?.Id ?? 0; o?.Visual?.Dispose(); if (o is not null) o.Visual = null; }
+			else if (_ecs.Has<InheritanceComp>(e)) { var o = _ecs.Get<InheritanceComp>(e).Obj; id = o?.Id ?? 0; o?.Visual?.Dispose(); if (o is not null) o.Visual = null; }
+			else if (_ecs.Has<RuinComp>(e)) { var o = _ecs.Get<RuinComp>(e).Obj; id = o?.Id ?? 0; o?.Visual?.Dispose(); if (o is not null) o.Visual = null; }
+			if (id != 0) _fieldEntity.Remove(id);
+			_ecs.Destroy(e);
+		}
+	}
+
+	/// <summary>每帧经 RenderingServer 绘制机缘/传承/禁地（每层 Clear + AddMesh；粒子的 CanvasItemAddParticles/状态同步）。</summary>
+	private void RenderFieldObjects() {
+		if (_main is null || !GodotObject.IsInstanceValid(_main)) return;
+		bool rootValid = _gameplayRoot is not null && GodotObject.IsInstanceValid(_gameplayRoot);
+		bool rootVisible = rootValid && _gameplayRoot.Visible;
+		float rootAlpha = rootValid ? _gameplayRoot.Modulate.A : 1f;
+		bool baseVisible = rootVisible && rootAlpha > 0.0001f;
+		bool frozen = _fieldsFrozen;
+
+		// 机缘（z=0，在墙之上）
+		foreach (ref var chunk in _ecs.Query(in _opportunityQuery)) {
+			Span<OpportunityComp> comps = chunk.GetUsedSpan<OpportunityComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				机缘 b = comps[i].Obj;
+				if (b is null || b.Picked) continue;
+				FieldVisual v = b.Visual;
+				if (v is null) continue;
+				Color ringMod, coreMod;
+				if (b.百分比) {
+					Color rb = OpportunityZone.RainbowColor(b.Time);
+					Color tint = b.AnnouncementDimmed
+						? new Color(rb.R * 0.62f, rb.G * 0.64f, rb.B * 0.70f, 1f)
+						: rb;
+					ringMod = new Color(tint.R, tint.G, tint.B, 0.95f);
+					coreMod = new Color(tint.R, tint.G, tint.B, 1f);
+				} else if (b.AnnouncementDimmed) {
+					Color dimColor = 机缘.AnnouncementDimColor;
+					ringMod = new Color(dimColor.R, dimColor.G, dimColor.B, dimColor.A * 0.92f);
+					coreMod = dimColor;
+				} else {
+					ringMod = new Color(1f, 1f, 1f, 0.92f);
+					coreMod = Colors.White;
+				}
+				ringMod.A *= rootAlpha;
+				coreMod.A *= rootAlpha;
+				RenderingServer.CanvasItemClear(v.RingRid);
+				RenderingServer.CanvasItemClear(v.CoreRid);
+				if (baseVisible) {
+					if (_fieldRingQuad is not null && v.RingMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.RingRid, _fieldRingQuad.GetRid(), new Transform2D(b.Time * 0.8f, b.Position), ringMod, default);
+					if (_fieldCoreQuad is not null && v.CoreMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.CoreRid, _fieldCoreQuad.GetRid(), new Transform2D(0f, b.Position), coreMod, default);
+				}
+			}
+		}
+
+		// 传承（z=-1，在墙之下）
+		foreach (ref var chunk in _ecs.Query(in _inheritanceQuery)) {
+			Span<InheritanceComp> comps = chunk.GetUsedSpan<InheritanceComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				传承 b = comps[i].Obj;
+				if (b is null || b.Removed || b.Depleting) continue;
+				FieldVisual v = b.Visual;
+				if (v is null) continue;
+				Color baseMod = b.BaseModulate;
+				Color fade = b.AnnouncementDimmed
+					? new Color(baseMod.R * 0.62f, baseMod.G * 0.64f, baseMod.B * 0.70f, baseMod.A * 0.82f)
+					: baseMod;
+				fade.A *= rootAlpha;
+
+				int timer = b.计时进度;
+				if (v.TimerMat is not null && timer != v.LastTimerValue) {
+					v.LastTimerValue = timer;
+					v.TimerMat.SetShaderParameter("fill_ratio", timer / 100f);
+				}
+				Color tint = b.FactionModulate.Lightened(0.08f);
+				float fill = timer / 100f;
+				float alpha = 0.78f + 0.22f * (1f - fill);
+				Color timerMod = new Color(tint.R * fade.R, tint.G * fade.G, tint.B * fade.B, alpha * fade.A);
+
+				RenderingServer.CanvasItemClear(v.AuraRid);
+				RenderingServer.CanvasItemClear(v.SquareRid);
+				RenderingServer.CanvasItemClear(v.TimerRid);
+				if (baseVisible) {
+					if (_fieldAuraQuad is not null && v.AuraMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.AuraRid, _fieldAuraQuad.GetRid(), new Transform2D(0f, b.Position), fade, default);
+					if (_fieldSquareQuad is not null)
+						RenderingServer.CanvasItemAddMesh(v.SquareRid, _fieldSquareQuad.GetRid(), new Transform2D(0f, b.Position), fade, default);
+					if (_fieldTimerQuad is not null && v.TimerMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.TimerRid, _fieldTimerQuad.GetRid(), new Transform2D(0f, b.Position), timerMod, default);
+				}
+			}
+		}
+
+		// 禁地（z=-1，在墙之下；含成长进度环与 RS 粒子）
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				禁地 b = comps[i].Obj;
+				if (b is null || b.Removed || b.Depleting) continue;
+				FieldVisual v = b.Visual;
+				if (v is null) continue;
+				Color baseMod = b.BaseModulate;
+				Color fade = b.AnnouncementDimmed
+					? new Color(baseMod.R * 0.62f, baseMod.G * 0.64f, baseMod.B * 0.70f, baseMod.A * 0.82f)
+					: baseMod;
+				fade.A *= rootAlpha;
+
+				float growthProgress = b.GrowthProgress;
+				if (v.AuraMat is not null && growthProgress != v.LastGrowthValue) {
+					v.LastGrowthValue = growthProgress;
+					v.AuraMat.SetShaderParameter("growth", growthProgress);
+					if (v.GrowthRingMat is not null) v.GrowthRingMat.SetShaderParameter("progress", growthProgress);
+				}
+
+				Color squareMod = new Color(fade.R, fade.G, fade.B, fade.A * b.SquareAlpha);
+				Color timerMod = new Color(禁地.RuinAccent.R * fade.R, 禁地.RuinAccent.G * fade.G, 禁地.RuinAccent.B * fade.B, 0.82f * fade.A);
+
+				RenderingServer.CanvasItemClear(v.AuraRid);
+				RenderingServer.CanvasItemClear(v.SquareRid);
+				RenderingServer.CanvasItemClear(v.TimerRid);
+				RenderingServer.CanvasItemClear(v.GrowthRingRid);
+				RenderingServer.CanvasItemClear(v.ParticleLayerRid);
+
+				if (v.ParticleRid.IsValid) {
+					if (b.ParticlesEmitting != v.LastEmitting) {
+						v.LastEmitting = b.ParticlesEmitting;
+						RenderingServer.ParticlesSetEmitting(v.ParticleRid, b.ParticlesEmitting);
+					}
+					if (b.ParticlesAmount != v.LastAmount) {
+						v.LastAmount = b.ParticlesAmount;
+						RenderingServer.ParticlesSetAmount(v.ParticleRid, b.ParticlesAmount);
+					}
+					if (!v.HasLastPosition || v.LastPosition != b.Position) {
+						v.HasLastPosition = true;
+						v.LastPosition = b.Position;
+						RenderingServer.ParticlesSetEmissionTransform(v.ParticleRid,
+							new Transform3D(new Basis(Vector3.Right, Vector3.Up, Vector3.Back), new Vector3(b.Position.X, b.Position.Y, 0f)));
+					}
+					RenderingServer.ParticlesSetSpeedScale(v.ParticleRid, frozen ? 0.0 : 1.0);
+					if (baseVisible && _fieldLightTex is not null) {
+						RenderingServer.CanvasItemSetModulate(v.ParticleLayerRid, fade);
+						RenderingServer.CanvasItemAddParticles(v.ParticleLayerRid, v.ParticleRid, _fieldLightTex.GetRid());
+					}
+				}
+
+				if (baseVisible) {
+					if (_fieldAuraQuad is not null && v.AuraMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.AuraRid, _fieldAuraQuad.GetRid(), new Transform2D(0f, b.Position), fade, default);
+					if (_fieldSquareQuad is not null)
+						RenderingServer.CanvasItemAddMesh(v.SquareRid, _fieldSquareQuad.GetRid(), new Transform2D(0f, b.Position), squareMod, default);
+					if (_fieldTimerQuad is not null && v.TimerMat is not null)
+						RenderingServer.CanvasItemAddMesh(v.TimerRid, _fieldTimerQuad.GetRid(), new Transform2D(0f, b.Position), timerMod, default);
+					if (_fieldGrowthRingQuad is not null && v.GrowthRingMat is not null) {
+						int growth = b.Growth;
+						if (growth != v.LastFlashGrowth) {
+							v.LastFlashGrowth = growth;
+							v.GrowthRingMat.SetShaderParameter("flash_slot", (float)(growth - 1));
+						}
+						float pulse = b.GrowthFlashPulse;
+						if (pulse != v.LastFlashPulse) {
+							v.LastFlashPulse = pulse;
+							v.GrowthRingMat.SetShaderParameter("flash_pulse", pulse);
+						}
+						RenderingServer.CanvasItemAddMesh(v.GrowthRingRid, _fieldGrowthRingQuad.GetRid(), new Transform2D(0f, b.Position), fade, default);
+					}
+				}
+			}
+		}
+	}
+
+	private const string RuinAuraShaderCode = """
+shader_type canvas_item;
+render_mode unshaded, blend_add;
+
+uniform vec4 warm_tint : source_color = vec4(1.0, 0.87, 0.52, 1.0);
+uniform vec4 cold_tint : source_color = vec4(0.62, 0.78, 1.0, 1.0);
+uniform float mature : hint_range(0.0, 1.0) = 0.0;
+uniform float growth : hint_range(0.0, 1.0) = 0.0;
+uniform float intensity : hint_range(0.0, 2.0) = 1.0;
+
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float r = length(p);
+	float ang = atan(p.y, p.x);
+	float t = TIME;
+	float mask = 1.0 - smoothstep(0.86, 1.0, r);
+
+	float pulse = 0.86 + 0.14 * sin(t * mix(2.2, 4.6, mature) + r * 6.0);
+	float halo = exp(-pow((r - 0.55) / 0.24, 2.0));
+	float spokes = 0.5 + 0.5 * sin(ang * mix(8.0, 16.0, mature) + t * mix(0.7, 1.9, mature));
+	float band_r = mix(0.66, 0.56, mature);
+	float rune_band = smoothstep(0.06, 0.0, abs(r - band_r)) * smoothstep(0.55, 0.85, spokes);
+	float inner = smoothstep(0.40, 0.0, abs(r - 0.34)) * (0.5 + 0.5 * sin(ang * 6.0 - t * 1.6));
+	float vortex = pow(max(1.0 - r, 0.0), 1.8)
+		* smoothstep(0.2, 0.8, 0.5 + 0.5 * sin(ang * 3.0 + t * 1.4 + r * 8.0));
+
+	vec3 col = mix(warm_tint.rgb, cold_tint.rgb, mature);
+	col = mix(col, cold_tint.rgb * 1.15 + warm_tint.rgb * 0.10, growth * 0.35);
+
+	float a = halo * 0.30
+		+ rune_band * mix(0.14, 0.40, mature)
+		+ inner * 0.16
+		+ vortex * mix(0.0, 0.36, mature) * (0.45 + growth * 0.55);
+	a *= pulse * mask * intensity;
+	COLOR = vec4(col * a, a);
+}
+""";
+
+	private const string GrowthRingShaderCode = """
+shader_type canvas_item;
+render_mode unshaded;
+
+uniform float progress : hint_range(0.0, 1.0) = 0.0;
+uniform vec4 tint : source_color = vec4(0.62, 0.78, 1.0, 0.95);
+uniform vec4 dim_tint : source_color = vec4(0.55, 0.62, 0.78, 0.34);
+uniform float ticks = 24.0;
+uniform float flash_slot = -1.0;
+uniform float flash_pulse : hint_range(0.0, 1.0) = 0.0;
+uniform vec4 flash_tint : source_color = vec4(1.0, 0.93, 0.72, 1.0);
+
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float r = length(p);
+	float band = smoothstep(0.72, 0.78, r) * (1.0 - smoothstep(0.92, 0.98, r));
+	float ang = atan(p.x, -p.y);
+	float u = ang < 0.0 ? ang + TAU : ang;
+	float slot = u / TAU * ticks;
+	float idx = floor(slot);
+	float frac = fract(slot);
+	float gap = smoothstep(0.10, 0.20, frac) * (1.0 - smoothstep(0.80, 0.90, frac));
+	float lit_exact = clamp(progress, 0.0, 1.0) * ticks;
+	float filled = clamp(lit_exact - idx, 0.0, 1.0);
+	float pulse = 0.84 + 0.16 * sin(TIME * 2.6 - idx * 0.55);
+	float flash = (abs(idx - flash_slot) < 0.5) ? clamp(flash_pulse, 0.0, 1.0) : 0.0;
+	vec3 col = mix(dim_tint.rgb, tint.rgb, filled);
+	col = mix(col, flash_tint.rgb, flash * 0.85);
+	col *= 0.70 + 0.30 * filled;
+	float alpha = mix(dim_tint.a, tint.a, filled) * band * gap;
+	alpha *= mix(1.0, pulse, filled);
+	alpha = clamp(alpha + flash * 0.55, 0.0, 1.0);
+	COLOR = vec4(col * (1.0 + flash * 0.9), alpha);
+}
+""";
+
 	public override void _Process(double delta) {
 		if (!_initialized) return;
 		if (SkipRender) { if (ProfEnabled) AccumProf(delta, 0, 0, 0); return; }
 		bool prof = ProfEnabled;
 		if (prof) _swRender.Restart();
 		RenderShapes();
+		UpdateFieldObjects((float)delta);
+		RenderFieldObjects();
 		double totalMs = prof ? _swRender.Elapsed.TotalMilliseconds : 0;
 		if (prof) AccumProf(delta, totalMs, _statLastShapeMs, _statLastTextMs);
 	}
@@ -669,19 +1457,26 @@ void fragment() {
 		_statFrames++;
 		_statTimer += delta;
 		if (_statTimer >= 4.0) {
-			GD.Print($"[ECSPROF] fps={_statFrames / _statTimer:F1} render={_statRender / _statFrames:F2}ms/f shape(mm)={_statTotalShape / _statFrames:F2}ms/f text={_statTotalText / _statFrames:F2}ms/f phys={_statPhys / _statFrames:F2}ms/f balls={_balls.Count}");
+			double tickMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+			GD.Print($"[ECSPROF] fps={_statFrames / _statTimer:F1} render={_statRender / _statFrames:F2}ms/f shape(mm)={_statTotalShape / _statFrames:F2}ms/f text={_statTotalText / _statFrames:F2}ms/f phys={_statPhys / _statFrames:F2}ms/f balls={_ballCount} fields={_physics.FieldCount}");
+			if (ProfEnabled) {
+				GD.Print($"[ECSPROF2] textDraw={_profTextTicks * tickMs / _statFrames:F3}ms/f badge={_profBadgeTicks * tickMs / _statFrames:F3}ms/f tips={_profTipTicks * tickMs / _statFrames:F3}ms/f rebuild={_profRebuildTicks * tickMs / _statFrames:F3}ms/f rebuilds={_profRebuilds} badges={_profBadges} tips={_profTips}");
+			}
 			_statFrames = 0; _statTimer = 0; _statRender = 0; _statPhys = 0; _statText = 0; _statBadge = 0; _statTotalShape = 0; _statTotalText = 0;
+			_profTextTicks = 0; _profBadgeTicks = 0; _profTipTicks = 0; _profRebuildTicks = 0;
+			_profRebuilds = 0; _profTips = 0; _profBadges = 0;
 		}
 	}
 
 	/// <summary>写入 MultiMesh 并提交几何层，返回耗时（ms）。</summary>
 	private double _statLastTextMs;
 	private double _statLastShapeMs;
+	private long _profTextTicks, _profBadgeTicks, _profTipTicks, _profRebuildTicks;
+	private int _profRebuilds, _profTips, _profBadges;
 	private void RenderShapes() {
 		bool prof = ProfEnabled;
 		double t0 = prof ? _swRender.Elapsed.TotalMilliseconds : 0;
 		if (_main is null || !GodotObject.IsInstanceValid(_main)) { _statLastShapeMs = 0; _statLastTextMs = 0; return; }
-		_renderStamp++;
 		bool rootValid = _gameplayRoot is not null && GodotObject.IsInstanceValid(_gameplayRoot);
 		bool rootVisible = rootValid && _gameplayRoot.Visible;
 		float rootAlpha = rootValid ? _gameplayRoot.Modulate.A : 1f;
@@ -689,27 +1484,36 @@ void fragment() {
 		RenderGroup g0 = _group0, g1 = _group1;
 		ClearShapes(g0);
 		ClearShapes(g1);
+		_visible.Clear();
 
-		int count = _balls.Count;
-		for (int i = 0; i < count; i++) {
-			Ball b = _balls[i];
-			if (!b.IsAlive || !b.Visible) continue;
-			bool showcase = b.Stage == BallStage.Showcase;
-			float alpha = 1f;
-			if (!showcase && b.Stage == BallStage.World) {
-				if (!rootVisible) continue;
-				alpha = rootAlpha;
+		foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				Ball b = comps[i].Ball;
+				if (b is null || !b.IsAlive || !b.Visible) continue;
+				bool showcase = b.Stage == BallStage.Showcase;
+				float alpha = 1f;
+				if (!showcase && b.Stage == BallStage.World) {
+					if (!rootVisible) continue;
+					alpha = rootAlpha;
+				}
+				if (alpha <= 0.0001f) continue;
+				RenderGroup g = showcase ? g1 : g0;
+				Color modulate = b.Modulate;
+				modulate.A *= alpha;
+				Color baseColor = modulate * b.BodyColor;
+				Color glowColor = baseColor * b.GlowModulate;
+				Vector2 pos = b.Position;
+				WriteGlow(g, pos, b.GlowScale, glowColor, b.GlowHitStart);
+				WriteBody(g, pos, baseColor);
+				if (!b.禁忌) WriteCult(g, pos, Mathf.Clamp(b.CultivationFill, 0f, 1f), baseColor);
+				_visible.Add(new VisibleBall {
+					Ball = b,
+					Group = showcase ? (byte)1 : (byte)0,
+					Modulate = modulate,
+					BodyMod = baseColor
+				});
 			}
-			if (alpha <= 0.0001f) continue;
-			RenderGroup g = showcase ? g1 : g0;
-			Color modulate = b.Modulate;
-			modulate.A *= alpha;
-			Color baseColor = modulate * b.BodyColor;
-			Color glowColor = baseColor * b.GlowModulate;
-			Vector2 pos = b.Position;
-			WriteGlow(g, pos, b.GlowScale, glowColor, b.GlowHitStart);
-			WriteBody(g, pos, baseColor);
-			if (!b.禁忌) WriteCult(g, pos, Mathf.Clamp(b.CultivationFill, 0f, 1f), baseColor);
 		}
 		if (!SkipMulti) {
 			FinishGroup(g0);
@@ -717,31 +1521,29 @@ void fragment() {
 		}
 		_statLastShapeMs = prof ? _swRender.Elapsed.TotalMilliseconds - t0 : 0;
 
-		// 文字层（文本+徽章+提示）
-		RenderingServer.CanvasItemClear(g0.TextRid);
+		// 文字层（文本+徽章+提示），直接复用第一遍收集的可见列表。
 		RenderingServer.CanvasItemClear(g0.BadgeRid);
-		RenderingServer.CanvasItemClear(g1.TextRid);
 		RenderingServer.CanvasItemClear(g1.BadgeRid);
 		double tText0 = prof ? _swRender.Elapsed.TotalMilliseconds : 0;
-		for (int i = 0; i < count; i++) {
-			Ball b = _balls[i];
-			if (!b.IsAlive || !b.Visible) continue;
-			bool showcase = b.Stage == BallStage.Showcase;
-			float alpha = 1f;
-			if (!showcase && b.Stage == BallStage.World) {
-				if (!rootVisible) continue;
-				alpha = rootAlpha;
-			}
-			if (alpha <= 0.0001f) continue;
-			RenderGroup g = showcase ? g1 : g0;
-			Color modulate = b.Modulate;
-			modulate.A *= alpha;
-			Color bodyMod = b.BodyColor * modulate;
-			if (!SkipText) DrawTexts(g, b, modulate, bodyMod);
-			if (!SkipBadge && b.BadgeVisible) DrawBadge(g.BadgeRid, b);
-			if (b.HasTips) DrawTips(g.TextRid, b, modulate);
-			if (!SkipText && !b.HasTips) {
-				if (_renderCache.TryGetValue(b, out var cacheH) && cacheH.NameRid.IsValid) { }
+		for (int i = 0; i < _visible.Count; i++) {
+			VisibleBall v = _visible[i];
+			Ball b = v.Ball;
+			RenderGroup g = v.Group == 0 ? g0 : g1;
+			if (prof) {
+				long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
+				if (!SkipText) DrawTexts(g, b, v.Modulate, v.BodyMod);
+				long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
+				if (!SkipBadge && b.BadgeVisible) DrawBadge(g.BadgeRid, b, v.Modulate);
+				long p2 = System.Diagnostics.Stopwatch.GetTimestamp();
+				if (b.HasTips) DrawTips(g.TextRid, b, v.Modulate);
+				long p3 = System.Diagnostics.Stopwatch.GetTimestamp();
+				_profTextTicks += p1 - p0;
+				_profBadgeTicks += p2 - p1;
+				_profTipTicks += p3 - p2;
+			} else {
+				if (!SkipText) DrawTexts(g, b, v.Modulate, v.BodyMod);
+				if (!SkipBadge && b.BadgeVisible) DrawBadge(g.BadgeRid, b, v.Modulate);
+				if (b.HasTips) DrawTips(g.TextRid, b, v.Modulate);
 			}
 		}
 		_statLastTextMs = prof ? _swRender.Elapsed.TotalMilliseconds - tText0 : 0;
@@ -822,6 +1624,7 @@ void fragment() {
 		if (!rid.IsValid) {
 			rid = RenderingServer.CanvasItemCreate();
 			RenderingServer.CanvasItemSetParent(rid, parentTextRid);
+			RenderingServer.CanvasItemSetInterpolated(rid, false);
 			RenderingServer.CanvasItemSetVisible(rid, true);
 		}
 		return rid;
@@ -834,114 +1637,150 @@ void fragment() {
 			cache = new BallRenderCache();
 			_renderCache[b] = cache;
 		}
-		Vector2 pos = b.Position;
-		Transform2D xform = Translation(pos);
-		Font font = _font;
 		bool taboo = b.禁忌;
 		int realm = (int)b.境界;
-
-		// 名字：白字/黑描边 8，字号 25，只乘 ball.Modulate（挂在球根）。
-		string name = b.名字;
-		if (!string.IsNullOrEmpty(name)) {
-			Rid rid = EnsureTextRid(ref cache.NameRid, g.TextRid);
-			if (cache.NameText != name) {
-				cache.NameText = name;
-				RebuildNameText(rid, font, name);
-			}
-			RenderingServer.CanvasItemSetVisible(rid, true);
-			RenderingServer.CanvasItemSetTransform(rid, xform);
-			RenderingServer.CanvasItemSetModulate(rid, modulate);
-		} else if (cache.NameRid.IsValid) {
-			RenderingServer.CanvasItemSetVisible(cache.NameRid, false);
-		}
-
-		// 境界：乘 BodyColor*Modulate。
 		int rfs = taboo ? 20 : 16 + realm * 2;
+		string name = b.名字;
 		string realmText = b.RealmName;
 		if (string.IsNullOrEmpty(realmText) && taboo) realmText = 设定.禁忌境界名;
-		if (!string.IsNullOrEmpty(realmText)) {
-			Rid rid = EnsureTextRid(ref cache.RealmRid, g.TextRid);
-			if (cache.RealmText != realmText || cache.RealmFontSize != rfs) {
-				cache.RealmText = realmText;
-				cache.RealmFontSize = rfs;
-				RebuildRealmText(rid, font, realmText, rfs, taboo, realm);
-			}
-			RenderingServer.CanvasItemSetVisible(rid, true);
-			RenderingServer.CanvasItemSetTransform(rid, xform);
-			RenderingServer.CanvasItemSetModulate(rid, bodyMod);
-		} else if (cache.RealmRid.IsValid) {
-			RenderingServer.CanvasItemSetVisible(cache.RealmRid, false);
-		}
-
-		// 年龄：默认字号 16，outline 5，乘 BodyColor*Modulate。
 		string ageText = b.AgeText;
-		if (!string.IsNullOrEmpty(ageText)) {
-			Rid rid = EnsureTextRid(ref cache.AgeRid, g.TextRid);
-			if (cache.AgeText != ageText) {
-				cache.AgeText = ageText;
-				RebuildAgeText(rid, font, ageText);
+		bool hasText = !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(realmText) || !string.IsNullOrEmpty(ageText);
+
+		Rid rid = EnsureTextRid(ref cache.TextRid, g.TextRid);
+		if (cache.TextParentRid != g.TextRid) {
+			if (cache.TextParentRid.IsValid) RenderingServer.CanvasItemSetParent(rid, g.TextRid);
+			cache.TextParentRid = g.TextRid;
+		}
+		bool dirty = cache.NameText != name || cache.RealmText != realmText || cache.RealmFontSize != rfs
+			|| cache.Taboo != taboo || cache.BodyColor != b.BodyColor || cache.AgeText != ageText;
+		if (dirty) {
+			cache.NameText = name;
+			cache.RealmText = realmText;
+			cache.RealmFontSize = rfs;
+			cache.Taboo = taboo;
+			cache.BodyColor = b.BodyColor;
+			cache.AgeText = ageText;
+		}
+		if (!hasText) {
+			if (cache.HasLastModulate) {
+				cache.HasLastModulate = false;
+				RenderingServer.CanvasItemSetVisible(rid, false);
 			}
+			return;
+		}
+		if (dirty || !cache.HasLastModulate) {
+			long rb0 = ProfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+			RebuildBallText(rid, _font, b.BodyColor, name, realmText, rfs, ageText, taboo, realm);
+			if (ProfEnabled) { _profRebuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - rb0; _profRebuilds++; }
+		}
+		if (!cache.HasLastModulate) {
+			cache.HasLastModulate = true;
 			RenderingServer.CanvasItemSetVisible(rid, true);
-			RenderingServer.CanvasItemSetTransform(rid, xform);
-			RenderingServer.CanvasItemSetModulate(rid, bodyMod);
-		} else if (cache.AgeRid.IsValid) {
-			RenderingServer.CanvasItemSetVisible(cache.AgeRid, false);
+		}
+		RenderingServer.CanvasItemSetTransform(rid, Translation(b.Position));
+		if (cache.LastModulate != modulate) {
+			cache.LastModulate = modulate;
+			RenderingServer.CanvasItemSetModulate(rid, modulate);
 		}
 	}
 
-	private static void RebuildNameText(Rid rid, Font font, string name) {
+	/// <summary>把名字/境界/年龄三行文字合并到同一 CanvasItem RID；境界与年龄颜色预乘 BodyColor，名字仅随 RID modulate（ball.Modulate）。</summary>
+	private static void RebuildBallText(Rid rid, Font font, Color bc, string name, string realmText, int rfs, string ageText, bool taboo, int realm) {
 		RenderingServer.CanvasItemClear(rid);
-		const int fs = 25;
-		const float w = 200f;
-		float asc = font.GetAscent(fs);
-		float desc = font.GetDescent(fs);
-		float baseY = (asc - desc) * 0.5f;
-		float x = -w * 0.5f;
-		font.DrawStringOutline(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, w, fs, 8, Colors.Black, _jst, _dir, _orient);
-		font.DrawString(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, w, fs, Colors.White, _jst, _dir, _orient);
-	}
-
-	private static void RebuildRealmText(Rid rid, Font font, string text, int rfs, bool taboo, int realm) {
-		RenderingServer.CanvasItemClear(rid);
-		Color outlineBase = taboo ? new Color(0.10f, 0.11f, 0.14f) : new Color(realm / 10f, realm / 10f, realm / 10f);
-		Color fillBase = taboo ? new Color(0.90f, 0.92f, 0.96f) : Colors.White;
-		const float w = 160f;
-		float asc = font.GetAscent(rfs);
-		float desc = font.GetDescent(rfs);
-		float baseY = -38f + (asc - desc) * 0.5f;
-		float x = -w * 0.5f;
-		font.DrawStringOutline(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, w, rfs, 8, outlineBase, _jst, _dir, _orient);
-		font.DrawString(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, w, rfs, fillBase, _jst, _dir, _orient);
-	}
-
-	private static void RebuildAgeText(Rid rid, Font font, string text) {
-		RenderingServer.CanvasItemClear(rid);
-		const int afs = 16;
-		const float w = 160f;
-		float asc = font.GetAscent(afs);
-		float desc = font.GetDescent(afs);
-		float baseY = 40f + (asc - desc) * 0.5f;
-		float x = -w * 0.5f;
-		font.DrawStringOutline(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, w, afs, 5, new Color(0.243137f, 0.243137f, 0.243137f), _jst, _dir, _orient);
-		font.DrawString(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, w, afs, Colors.White, _jst, _dir, _orient);
+		if (!string.IsNullOrEmpty(name)) {
+			const int nfs = 25;
+			const float nw = 200f;
+			float asc = font.GetAscent(nfs);
+			float desc = font.GetDescent(nfs);
+			float baseY = (asc - desc) * 0.5f;
+			float x = -nw * 0.5f;
+			font.DrawStringOutline(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, 8, Colors.Black, _jst, _dir, _orient);
+			font.DrawString(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, Colors.White, _jst, _dir, _orient);
+		}
+		if (!string.IsNullOrEmpty(realmText)) {
+			Color outlineBase = (taboo ? new Color(0.10f, 0.11f, 0.14f) : new Color(realm / 10f, realm / 10f, realm / 10f)) * bc;
+			Color fillBase = (taboo ? new Color(0.90f, 0.92f, 0.96f) : Colors.White) * bc;
+			const float w = 160f;
+			float asc = font.GetAscent(rfs);
+			float desc = font.GetDescent(rfs);
+			float baseY = -38f + (asc - desc) * 0.5f;
+			float x = -w * 0.5f;
+			font.DrawStringOutline(rid, new Vector2(x, baseY), realmText, HorizontalAlignment.Center, w, rfs, 8, outlineBase, _jst, _dir, _orient);
+			font.DrawString(rid, new Vector2(x, baseY), realmText, HorizontalAlignment.Center, w, rfs, fillBase, _jst, _dir, _orient);
+		}
+		if (!string.IsNullOrEmpty(ageText)) {
+			const int afs = 16;
+			const float w = 160f;
+			Color outline = new Color(0.243137f, 0.243137f, 0.243137f) * bc;
+			Color fill = Colors.White * bc;
+			float asc = font.GetAscent(afs);
+			float desc = font.GetDescent(afs);
+			float baseY = 40f + (asc - desc) * 0.5f;
+			float x = -w * 0.5f;
+			font.DrawStringOutline(rid, new Vector2(x, baseY), ageText, HorizontalAlignment.Center, w, afs, 5, outline, _jst, _dir, _orient);
+			font.DrawString(rid, new Vector2(x, baseY), ageText, HorizontalAlignment.Center, w, afs, fill, _jst, _dir, _orient);
+		}
 	}
 
 	private void DrawTips(Rid rid, Ball b, Color modulate) {
+		if (ProfEnabled) _profTips++;
 		Vector2 pos = b.Position;
-		Color tipColor = b.TipColor * modulate;
 		const TextServer.JustificationFlag jst = TextServer.JustificationFlag.None;
 		const TextServer.Direction dir = TextServer.Direction.Auto;
 		const TextServer.Orientation orient = TextServer.Orientation.Horizontal;
 		const int fs = 16;
-		Ball.DrawTipList(this, rid, b, b.TipsUp, pos, tipColor, modulate, fs, jst, dir, orient);
-		Ball.DrawTipList(this, rid, b, b.TipsDown, pos, tipColor, modulate, fs, jst, dir, orient);
+		Ball.DrawTipList(this, rid, b, b.TipsUp, pos, b.BodyColor, modulate, fs, jst, dir, orient);
+		Ball.DrawTipList(this, rid, b, b.TipsDown, pos, b.BodyColor, modulate, fs, jst, dir, orient);
 	}
 
-	private void DrawBadge(Rid rid, Ball b) {
+	private static float _tipAsc = -1f;
+	private static float _tipDesc;
+	private const int TipOutlineWidth = 10;
+
+	/// <summary>每条提示条一个缓存 RID（画字形一次）；每帧只更新其位置与 modulate（预乘 alpha）。</summary>
+	internal void DrawTipEntry(Ball.TipEntry entry, Rid parentRid, Vector2 pos, string text, float width, float alpha, Color bodyColor, Color modulate, int fs,
+		TextServer.JustificationFlag jst, TextServer.Direction dir, TextServer.Orientation orient) {
+		Rid rid = entry.TextRid;
+		bool isNew = !rid.IsValid || entry.ParentRid != parentRid;
+		if (isNew) {
+			if (rid.IsValid) RenderingServer.FreeRid(rid);
+			rid = RenderingServer.CanvasItemCreate();
+			RenderingServer.CanvasItemSetParent(rid, parentRid);
+			RenderingServer.CanvasItemSetInterpolated(rid, false);
+			RenderingServer.CanvasItemSetVisible(rid, true);
+			entry.TextRid = rid;
+			entry.ParentRid = parentRid;
+			entry.CachedText = "";
+		}
+		if (entry.CachedText != text) {
+			entry.CachedText = text;
+			RenderingServer.CanvasItemClear(rid);
+			if (_tipAsc < 0f) {
+				_tipAsc = _font.GetAscent(fs);
+				_tipDesc = _font.GetDescent(fs);
+			}
+			// 原实现用 26px 高的 Label 垂直居中文本；这里把基线同样落在框中心，避免整体上移 13px（上方 tip 偏远、下方 tip 偏近）。
+			float baseY = Ball.TipBoxHeight * 0.5f + (_tipAsc - _tipDesc) * 0.5f;
+			Color fill = bodyColor;
+			Color outline = Colors.Black;
+			_font.DrawStringOutline(rid, new Vector2(0f, baseY), text, HorizontalAlignment.Center, width, fs, TipOutlineWidth, outline, jst, dir, orient);
+			_font.DrawString(rid, new Vector2(0f, baseY), text, HorizontalAlignment.Center, width, fs, fill, jst, dir, orient);
+		}
+		Color mod = modulate;
+		mod.A *= alpha;
+		if (entry.CachedModulate != mod) {
+			entry.CachedModulate = mod;
+			RenderingServer.CanvasItemSetModulate(rid, mod);
+		}
+		RenderingServer.CanvasItemSetTransform(rid, Translation(new Vector2(pos.X - width * 0.5f, pos.Y + entry.CurrentY)));
+	}
+
+	private void DrawBadge(Rid rid, Ball b, Color modulate) {
+		if (ProfEnabled) _profBadges++;
 		Span<BallBadge.IconKind> icons = stackalloc BallBadge.IconKind[4];
 		int count = BallBadge.CollectIcons(b.开道者, b.LeaderMask, icons);
 		if (count == 0) return;
-		float contentWidth = BallBadge.ContentWidth(icons);
+		float contentWidth = BallBadge.ContentWidth(icons[..count]);
 		float plateWidth = contentWidth + BallBadge.PlatePadX * 2f;
 		float halfWidth = plateWidth * 0.5f;
 		Vector2 ballPos = b.Position;
@@ -951,20 +1790,18 @@ void fragment() {
 		float centerOffset = BallBadge.ComputeCenterOffset(ballPos.X, halfWidth);
 		float plateLeft = -halfWidth + centerOffset;
 
-		Vector2 to = ballPos + new Vector2(centerOffset, plateTop);
-		// 连接线
+		// 连接线：颜色随公告压暗/淡出同步
+		Color connector = BallBadge.Connector * modulate;
 		if (above) {
 			RenderingServer.CanvasItemAddLine(rid, ballPos + new Vector2(centerOffset, plateTop + BallBadge.PlateHeight + 1f),
-				ballPos + new Vector2(0f, realmTop - 1f), BallBadge.Connector, 1.3f, true);
+				ballPos + new Vector2(0f, realmTop - 1f), connector, 1.3f, true);
 		} else {
 			RenderingServer.CanvasItemAddLine(rid, ballPos + new Vector2(0f, BallBadge.LabelBottom + 1f),
-				ballPos + new Vector2(centerOffset, plateTop - 1f), BallBadge.Connector, 1.3f, true);
+				ballPos + new Vector2(centerOffset, plateTop - 1f), connector, 1.3f, true);
 		}
 
-		// 牌匾（圆角 StyleBoxFlat）
+		// 牌匾（圆角 StyleBoxFlat）：位置为球心 + 局部偏移；颜色预乘 modulate。
 		_plateStyle ??= new StyleBoxFlat {
-			BgColor = new Color(0.025f, 0.035f, 0.06f, 0.84f),
-			BorderColor = new Color(0.95f, 0.82f, 0.50f, 0.55f),
 			BorderWidthLeft = 1,
 			BorderWidthTop = 1,
 			BorderWidthRight = 1,
@@ -974,7 +1811,9 @@ void fragment() {
 			CornerRadiusBottomLeft = 10,
 			CornerRadiusBottomRight = 10
 		};
-		_plateStyle.Draw(rid, new Rect2(new Vector2(to.X + plateLeft, to.Y + plateTop - ballPos.Y), new Vector2(plateWidth, BallBadge.PlateHeight)));
+		_plateStyle.BgColor = new Color(0.025f, 0.035f, 0.06f, 0.84f) * modulate;
+		_plateStyle.BorderColor = new Color(0.95f, 0.82f, 0.50f, 0.55f) * modulate;
+		_plateStyle.Draw(rid, new Rect2(new Vector2(ballPos.X + plateLeft, ballPos.Y + plateTop), new Vector2(plateWidth, BallBadge.PlateHeight)));
 
 		float x = plateLeft + BallBadge.PlatePadX;
 		for (int i = 0; i < count; i++) {
@@ -982,10 +1821,10 @@ void fragment() {
 			float half = BallBadge.HalfWidth(kind);
 			Vector2 center = new Vector2(ballPos.X + x + half, ballPos.Y + plateTop + BallBadge.PlateHeight * 0.5f);
 			switch (kind) {
-				case BallBadge.IconKind.Seal: DrawSeal(rid, center); break;
-				case BallBadge.IconKind.Crown: DrawCrown(rid, center); break;
-				case BallBadge.IconKind.Blades: DrawCrossedBlades(rid, center); break;
-				case BallBadge.IconKind.Gem: DrawJadeGem(rid, center); break;
+				case BallBadge.IconKind.Seal: DrawSeal(rid, center, modulate); break;
+				case BallBadge.IconKind.Crown: DrawCrown(rid, center, modulate); break;
+				case BallBadge.IconKind.Blades: DrawCrossedBlades(rid, center, modulate); break;
+				case BallBadge.IconKind.Gem: DrawJadeGem(rid, center, modulate); break;
 			}
 			x += half * 2f + BallBadge.IconGap;
 		}
@@ -993,100 +1832,126 @@ void fragment() {
 
 	private static StyleBoxFlat _plateStyle;
 
-	private void DrawSeal(Rid rid, Vector2 center) {
+	private static float _sealTextWidth = -1f;
+	private static float _sealTextBaseline;
+
+	private void DrawSeal(Rid rid, Vector2 center, Color modulate) {
 		float radius = 12.5f;
-		RenderingServer.CanvasItemAddCircle(rid, center, radius, BallBadge.Ink, true);
+		RenderingServer.CanvasItemAddCircle(rid, center, radius, BallBadge.Ink * modulate, true);
 		// DrawArc(center, 11.5, 0, Tau, 28, Gold, 2.6, true) 用折线近似
 		const float r = 11.5f;
 		const int n = 28;
-		var pts = new Vector2[n + 1];
-		var cols = new Color[n + 1];
+		Span<Vector2> pts = stackalloc Vector2[n + 1];
+		Span<Color> cols = stackalloc Color[n + 1];
+		Color ringColor = BallBadge.Gold * modulate;
 		for (int i = 0; i <= n; i++) {
 			float a = i * Mathf.Tau / n;
 			pts[i] = new Vector2(center.X + Mathf.Cos(a) * r, center.Y + Mathf.Sin(a) * r);
-			cols[i] = BallBadge.Gold;
+			cols[i] = ringColor;
 		}
 		RenderingServer.CanvasItemAddPolyline(rid, pts, cols, 2.6f, true);
 		Font font = _fallbackFont;
-		Vector2 size = font.GetStringSize("道", HorizontalAlignment.Left, -1, 17);
-		float baseline = font.GetAscent(17) - font.GetDescent(17);
-		font.DrawString(rid, new Vector2(center.X - size.X * 0.5f, center.Y + baseline * 0.5f), "道", HorizontalAlignment.Left,
-			-1, 17, BallBadge.GoldSoft, TextServer.JustificationFlag.None, TextServer.Direction.Auto, TextServer.Orientation.Horizontal);
+		if (_sealTextWidth < 0f) {
+			_sealTextWidth = font.GetStringSize("道", HorizontalAlignment.Left, -1, 17).X;
+			_sealTextBaseline = font.GetAscent(17) - font.GetDescent(17);
+		}
+		font.DrawString(rid, new Vector2(center.X - _sealTextWidth * 0.5f, center.Y + _sealTextBaseline * 0.5f), "道", HorizontalAlignment.Left,
+			-1, 17, BallBadge.GoldSoft * modulate, TextServer.JustificationFlag.None, TextServer.Direction.Auto, TextServer.Orientation.Horizontal);
 	}
 
-	private static void FillPolygon(Rid rid, Vector2[] points, Color color) {
-		var cols = new Color[points.Length];
-		for (int i = 0; i < cols.Length; i++) cols[i] = color;
-		RenderingServer.CanvasItemAddPolygon(rid, points, cols, Array.Empty<Vector2>(), default);
+	private static void FillPolygon(Rid rid, ReadOnlySpan<Vector2> points, Color color) {
+		Span<Color> cols = stackalloc Color[points.Length];
+		cols.Fill(color);
+		RenderingServer.CanvasItemAddPolygon(rid, points, cols, ReadOnlySpan<Vector2>.Empty, default);
 	}
 
-	private void DrawCrown(Rid rid, Vector2 center) {
-		Vector2[] points = [
-			new(center.X - 10.5f, center.Y + 8f),
-			new(center.X - 12.5f, center.Y - 6.5f),
-			new(center.X - 4.5f, center.Y - 1.6f),
-			new(center.X, center.Y - 11.5f),
-			new(center.X + 4.5f, center.Y - 1.6f),
-			new(center.X + 12.5f, center.Y - 6.5f),
-			new(center.X + 10.5f, center.Y + 8f)
-		];
-		var outline = new Vector2[points.Length];
-		for (int i = 0; i < points.Length; i++) outline[i] = center + (points[i] - center) * 1.16f;
-		FillPolygon(rid, outline, BallBadge.Ink);
-		FillPolygon(rid, points, BallBadge.CrownGold);
+	private static void DrawCrown(Rid rid, Vector2 center, Color modulate) {
+		Span<Vector2> points = stackalloc Vector2[7];
+		points[0] = new(center.X - 10.5f, center.Y + 8f);
+		points[1] = new(center.X - 12.5f, center.Y - 6.5f);
+		points[2] = new(center.X - 4.5f, center.Y - 1.6f);
+		points[3] = new(center.X, center.Y - 11.5f);
+		points[4] = new(center.X + 4.5f, center.Y - 1.6f);
+		points[5] = new(center.X + 12.5f, center.Y - 6.5f);
+		points[6] = new(center.X + 10.5f, center.Y + 8f);
+		Span<Vector2> outline = stackalloc Vector2[7];
+		for (int i = 0; i < 7; i++) outline[i] = center + (points[i] - center) * 1.16f;
+		FillPolygon(rid, outline, BallBadge.Ink * modulate);
+		FillPolygon(rid, points, BallBadge.CrownGold * modulate);
 		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X - 8f, center.Y + 5.8f), new Vector2(center.X + 8f, center.Y + 5.8f),
-			new Color(0.35f, 0.24f, 0.08f, 0.9f), 1.9f, true);
+			new Color(0.35f, 0.24f, 0.08f, 0.9f) * modulate, 1.9f, true);
 	}
 
-	private static void DrawCrossedBlades(Rid rid, Vector2 center) {
+	private static void DrawCrossedBlades(Rid rid, Vector2 center, Color modulate) {
 		Vector2 a0 = new(center.X - 8.5f, center.Y + 10f);
 		Vector2 a1 = new(center.X + 8.5f, center.Y - 10.5f);
 		Vector2 b0 = new(center.X + 8.5f, center.Y + 10f);
 		Vector2 b1 = new(center.X - 8.5f, center.Y - 10.5f);
-		RenderingServer.CanvasItemAddLine(rid, a0, a1, BallBadge.Ink, 5.8f, true);
-		RenderingServer.CanvasItemAddLine(rid, b0, b1, BallBadge.Ink, 5.8f, true);
-		RenderingServer.CanvasItemAddLine(rid, a0, a1, BallBadge.BladeRed, 3.2f, true);
-		RenderingServer.CanvasItemAddLine(rid, b0, b1, BallBadge.BladeRed, 3.2f, true);
-		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X - 8.5f, center.Y + 6f), new Vector2(center.X - 2.5f, center.Y + 9.5f), BallBadge.Gold, 2.6f, true);
-		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X + 8.5f, center.Y + 6f), new Vector2(center.X + 2.5f, center.Y + 9.5f), BallBadge.Gold, 2.6f, true);
+		Color ink = BallBadge.Ink * modulate;
+		Color red = BallBadge.BladeRed * modulate;
+		Color gold = BallBadge.Gold * modulate;
+		RenderingServer.CanvasItemAddLine(rid, a0, a1, ink, 5.8f, true);
+		RenderingServer.CanvasItemAddLine(rid, b0, b1, ink, 5.8f, true);
+		RenderingServer.CanvasItemAddLine(rid, a0, a1, red, 3.2f, true);
+		RenderingServer.CanvasItemAddLine(rid, b0, b1, red, 3.2f, true);
+		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X - 8.5f, center.Y + 6f), new Vector2(center.X - 2.5f, center.Y + 9.5f), gold, 2.6f, true);
+		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X + 8.5f, center.Y + 6f), new Vector2(center.X + 2.5f, center.Y + 9.5f), gold, 2.6f, true);
 	}
 
-	private static void DrawJadeGem(Rid rid, Vector2 center) {
-		Vector2[] gem = [
-			new(center.X, center.Y - 11f),
-			new(center.X + 8.5f, center.Y),
-			new(center.X, center.Y + 11f),
-			new(center.X - 8.5f, center.Y)
-		];
-		var outline = new Vector2[gem.Length];
-		for (int i = 0; i < gem.Length; i++) outline[i] = center + (gem[i] - center) * 1.22f;
-		FillPolygon(rid, outline, BallBadge.Ink);
-		FillPolygon(rid, gem, BallBadge.Jade);
-		Vector2[] inner = [
-			new(center.X, center.Y - 5.2f),
-			new(center.X + 3.8f, center.Y),
-			new(center.X, center.Y + 5.2f),
-			new(center.X - 3.8f, center.Y)
-		];
-		FillPolygon(rid, inner, BallBadge.JadeLight);
+	private static void DrawJadeGem(Rid rid, Vector2 center, Color modulate) {
+		Span<Vector2> gem = stackalloc Vector2[4];
+		gem[0] = new(center.X, center.Y - 11f);
+		gem[1] = new(center.X + 8.5f, center.Y);
+		gem[2] = new(center.X, center.Y + 11f);
+		gem[3] = new(center.X - 8.5f, center.Y);
+		Span<Vector2> outline = stackalloc Vector2[4];
+		for (int i = 0; i < 4; i++) outline[i] = center + (gem[i] - center) * 1.22f;
+		FillPolygon(rid, outline, BallBadge.Ink * modulate);
+		FillPolygon(rid, gem, BallBadge.Jade * modulate);
+		Span<Vector2> inner = stackalloc Vector2[4];
+		inner[0] = new(center.X, center.Y - 5.2f);
+		inner[1] = new(center.X + 3.8f, center.Y);
+		inner[2] = new(center.X, center.Y + 5.2f);
+		inner[3] = new(center.X - 3.8f, center.Y);
+		FillPolygon(rid, inner, BallBadge.JadeLight * modulate);
 		RenderingServer.CanvasItemAddLine(rid, new Vector2(center.X, center.Y - 8f), new Vector2(center.X - 2.6f, center.Y - 2.6f),
-			new Color(1f, 1f, 1f, 0.7f), 1.4f, true);
+			new Color(1f, 1f, 1f, 0.7f) * modulate, 1.4f, true);
 	}
 
 	public override void _ExitTree() {
 		if (!_initialized) return;
 		_initialized = false;
+		ClearFieldObjects();
+		if (_fieldParticleMeshRid.IsValid) RenderingServer.FreeRid(_fieldParticleMeshRid);
+		_fieldParticleMeshRid = default;
+		_fieldCircleShader = null!; _fieldRuinAuraShader = null!; _fieldGrowthRingShader = null!;
+		_fieldRingQuad = null!; _fieldCoreQuad = null!; _fieldAuraQuad = null!; _fieldSquareQuad = null!; _fieldTimerQuad = null!; _fieldGrowthRingQuad = null!;
+		_fieldLightTex = null!;
+		_fieldRuinParticleMat = null!; _fieldParticleCurve = null!; _fieldParticleCurveTex = null!;
 		for (int i = 0; i < _worldWalls.Count; i++) if (_worldWalls[i].IsValid) _worldWalls[i].Destroy();
 		for (int i = 0; i < _duelWalls.Count; i++) if (_duelWalls[i].IsValid) _duelWalls[i].Destroy();
-		foreach (var kv in _ballBody) if (kv.Value.IsValid) kv.Value.Destroy();
+		foreach (var kv in _bodyToBall) {
+			if (kv.Key.IsValid) kv.Key.Destroy();
+		}
 		if (_oppPointBody.IsValid) _oppPointBody.Destroy();
-		_ballBody.Clear();
+		foreach (var kv in _ballEntity) kv.Key.ReleaseAllTipRids();
+		_ecs.Dispose();
 		_bodyToBall.Clear();
 		_ballEntity.Clear();
-		_balls.Clear();
+		_ballCount = 0;
 		_contacts.Clear();
-		_dead.Clear();
+		_contactScratch.Clear();
+		_deadScratch.Clear();
+		_ballScratch.Clear();
+		_fieldRemoveScratch.Clear();
+		_fieldEntity.Clear();
 		_deferred.Clear();
+		_deferredScratch.Clear();
+		foreach (var kv in _renderCache) {
+			if (kv.Value.TextRid.IsValid) RenderingServer.FreeRid(kv.Value.TextRid);
+		}
+		_renderCache.Clear();
+		_visible.Clear();
 		if (_group0 is not null) FreeGroup(_group0);
 		if (_group1 is not null) FreeGroup(_group1);
 	}

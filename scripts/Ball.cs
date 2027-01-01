@@ -25,7 +25,7 @@ public sealed class Ball {
 	private const int TipOutlineSize = 10;
 	private const float TipBoxLeft = -80f;
 	private const float TipBoxWidth = 160f;
-	private const float TipBoxHeight = 26f;
+	internal const float TipBoxHeight = 26f;
 	private const float TipHoldTime = 1.5f;
 	private const float TipFadeTime = 1.0f;
 	private const float TipCountTime = 0.35f;
@@ -54,6 +54,11 @@ public sealed class Ball {
 		public float TargetY;
 		public bool Fading;
 		public string LastText = "";
+		/// <summary>提示条文本 RID（由 BallWorld 缓存；仅文本变化时重画）。</summary>
+		public Rid TextRid;
+		public Rid ParentRid;
+		public string CachedText = "";
+		public Color CachedModulate = new(-1f, -1f, -1f, -1f);
 	}
 
 	// 一名武者可能先后成为多个境界的首位突破者（开道者）；死亡公告中按境界顺序合并展示。
@@ -97,6 +102,11 @@ public sealed class Ball {
 	public Vector2 GlobalPosition { get => Position; set => Position = value; }
 	public Vector2 LinearVelocity { get => Velocity; set => Velocity = value; }
 	public bool IsAlive => !已死 && !_removed && _born;
+
+	/// <summary>释放该球全部属性提示条占用的文本 RID（由宿主在销毁/重置时调用）。</summary>
+	internal void ReleaseAllTipRids() {
+		ClearPendingTips();
+	}
 
 	public int 击杀数 {
 		get => field;
@@ -751,34 +761,20 @@ public sealed class Ball {
 	private void CreateInheritance(bool multiplyAttack) {
 		if (禁忌 || GlData.DuelActive) return;
 		var main = Main.Instance;
-		if (main is null || !GodotObject.IsInstanceValid(main)) return;
-		var parent = main.地图;
-		if (parent is null || !GodotObject.IsInstanceValid(parent)) return;
+		if (main is null || !GodotObject.IsInstanceValid(main) || !main.IsInsideTree()) return;
 		Vector2 pos = Position;
-		var cc = GlData.Inherited.Instantiate<传承>();
-		cc.名字 = 名字;
-		cc.身份 = 设定.阵营.ContainsKey(身份) ? 身份 : 设定.禁忌阵营;
+		string inheritanceIdentity = 设定.阵营.ContainsKey(身份) ? 身份 : 设定.禁忌阵营;
 		int realm = (int)境界;
 		double factor = 1.0 + realm * 0.1;
-		cc.属性 = new() {
+		var inheritStats = new 设定.属性值 {
 			资质 = 资质 * factor,
 			修为 = 总修为 * 0.25 * factor,
 			生命 = (生命 * 0.5 + 生命上限 * 0.1) * factor,
 			攻击 = multiplyAttack ? 攻击 * factor : 攻击
 		};
-		cc.Duration = Mathf.Max(寿命 * (1.0 + realm * 0.2) * 0.5, 0.5);
-		Callable.From(() => {
-			if (!GodotObject.IsInstanceValid(cc)) return;
-			if (!GodotObject.IsInstanceValid(parent) || !parent.IsInsideTree()) {
-				cc.Free();
-				return;
-			}
-			if (cc.GetParent() is not null) return;
-			if (parent is Node2D parent2D) cc.Position = parent2D.ToLocal(pos);
-			parent.AddChild(cc);
-			cc.GlobalPosition = pos;
-			cc.ResetPhysicsInterpolation();
-		}).CallDeferred();
+		double duration = Mathf.Max(寿命 * (1.0 + realm * 0.2) * 0.5, 0.5);
+		// 去节点化：由 BallWorld 宿主延迟创建数据对象与渲染层（保持物理回调安全）。
+		BallWorld.SpawnInheritance(pos, 名字, inheritanceIdentity, inheritStats, duration);
 	}
 
 	private void 突破() {
@@ -943,11 +939,18 @@ public sealed class Ball {
 
 	private void ReleaseTip(TipEntry entry) {
 		entry.Fading = false;
+		if (entry.TextRid.IsValid) {
+			RenderingServer.FreeRid(entry.TextRid);
+			entry.TextRid = default;
+		}
+		entry.ParentRid = default;
+		entry.CachedText = "";
+		entry.CachedModulate = new(-1f, -1f, -1f, -1f);
 		(entry.Loss ? _tipDownPool : _tipUpPool).Enqueue(entry);
 	}
 
-	/// <summary>由 BallWorld 在文本 RID 上绘制提示条。</summary>
-	public static void DrawTipList(BallWorldHost host, Rid rid, Ball b, List<TipEntry> tips, Vector2 pos, Color tipColor, Color modulate, int fs,
+	/// <summary>由 BallWorld 在文本 RID 上绘制提示条。每条提示使用独立缓存 RID，位置/透明度变化不重画字形。</summary>
+	public static void DrawTipList(BallWorldHost host, Rid parentRid, Ball b, List<TipEntry> tips, Vector2 pos, Color bodyColor, Color modulate, int fs,
 		TextServer.JustificationFlag jst, TextServer.Direction dir, TextServer.Orientation orient) {
 		for (int i = 0; i < tips.Count; i++) {
 			TipEntry entry = tips[i];
@@ -956,17 +959,7 @@ public sealed class Ball {
 			string text = entry.LastText;
 			if (string.IsNullOrEmpty(text)) continue;
 			float width = Mathf.Max(TipBoxWidth, host.GetStringWidth(text, fs));
-			Font font = host.Font;
-			float asc = font.GetAscent(fs);
-			float desc = font.GetDescent(fs);
-			float baseY = pos.Y + entry.CurrentY + (asc - desc) * 0.5f;
-			float x = pos.X - width * 0.5f;
-			Color c = tipColor;
-			c.A *= alpha;
-			Color outline = Colors.Black * modulate;
-			outline.A *= alpha;
-			font.DrawStringOutline(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, width, fs, TipOutlineSize, outline, jst, dir, orient);
-			font.DrawString(rid, new Vector2(x, baseY), text, HorizontalAlignment.Center, width, fs, c, jst, dir, orient);
+			host.DrawTipEntry(entry, parentRid, pos, text, width, alpha, bodyColor, modulate, fs, jst, dir, orient);
 		}
 	}
 

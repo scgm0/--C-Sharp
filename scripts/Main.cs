@@ -314,29 +314,8 @@ public partial class Main : Node2D {
 		}
 
 		// 传承/禁地与出生地也参与公告压暗；公告指向的传承/禁地本身保持高亮。
-		var children = 地图.GetChildren();
-		for (int i = 0; i < children.Count; i++) {
-			Node child = children[i];
-			if (child is not (传承 or 禁地)) {
-				// 机缘资源同样参与公告压暗（机缘不是公告目标，公告期间统一变暗）。
-				if (child is 机缘 opp) opp.SetAnnouncementDim(hasAnnouncement);
-				continue;
-			}
-			bool isTarget = false;
-			if (hasAnnouncement) {
-				ulong instanceId = child.GetInstanceId();
-				for (int j = 0; j < subjects.Count; j++) {
-					var subject = subjects[j];
-					if (subject.IsBuilding && subject.InstanceId == instanceId) {
-						isTarget = true;
-						break;
-					}
-				}
-			}
-			bool dim = hasAnnouncement && !isTarget;
-			if (child is 传承 inheritance) inheritance.SetAnnouncementDim(dim);
-			else if (child is 禁地 ruin) ruin.SetAnnouncementDim(dim);
-		}
+		// 场景物件已去节点化，统一由 BallWorld 宿主按稳定 id 处理压暗。
+		BallWorld.SetFieldAnnouncementDim(hasAnnouncement, subjects);
 		SetSpawnPointsDim(hasAnnouncement);
 	}
 
@@ -887,11 +866,7 @@ public partial class Main : Node2D {
 	}
 
 	private void spawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent) {
-		var node = GlData.Opportunity.Instantiate<机缘>();
-		node.Setup(灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
-		node.GlobalPosition = worldPos;
-		地图.AddChild(node);
-		node.ResetPhysicsInterpolation();
+		BallWorld.SpawnOpportunity(worldPos, 灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
 		_opportunityZone?.RecordOpportunity();
 		Color pickupColor = isPercent ? OpportunityZone.RainbowColor((float)(Time.GetTicksMsec() / 1000.0)) : Colors.White;
 		VisualFx.Pickup(worldPos, pickupColor);
