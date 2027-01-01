@@ -163,7 +163,6 @@ public partial class 禁地 : Area2D {
 		_计时 = 0;
 		ApplyModulate();
 		UpdateTimerVisuals();
-		BodyEntered += OnBodyEntered;
 	}
 
 	private static double SafeValue(double? value, double fallback = 0.0) {
@@ -177,9 +176,8 @@ public partial class 禁地 : Area2D {
 		return double.IsNaN(value) || double.IsInfinity(value) ? fallback : value;
 	}
 
-	private void OnBodyEntered(Node body) {
-		if (body is not Ball ball || _depleting) return;
-		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree()) return;
+	public void OnBallEntered(Ball ball) {
+		if (ball is null || _depleting || !ball.IsAlive) return;
 		if (ball.禁忌) {
 			AbsorbForbidden(ball);
 			return;
@@ -260,7 +258,7 @@ public partial class 禁地 : Area2D {
 		}
 
 		// 武者被禁地吸死：禁地吞噬其精魄成长，首次血祭宣告禁地出世。
-		if (!GodotObject.IsInstanceValid(ball)) return;
+		if (ball is null || !ball.IsAlive) return;
 		int realm = (int)ball.境界;
 		_baseModulate = (_factionModulate + ball.BodyColor) / 2f;
 		_factionModulate = _baseModulate;
@@ -310,33 +308,17 @@ public partial class 禁地 : Area2D {
 		var inherit = 属性;
 		string ruinName = 名字;
 		// 禁忌之球沿用禁地（原武者小球）的名字，不再另起随机名。
-		Ball avatar = Main.SpawnTaboo(pos, inherit, ruinName);
-		if (avatar is null) {
-			_depleting = false;
-			return;
-		}
-		Node parent = GetParent();
 		DisableAndFree();
-		// 物理 BodyEntered 回调内不能直接 AddChild 带碰撞体的 RigidBody2D（flushing_queries 报错），必须延迟入树。
-		Callable.From(() => {
-			if (!GodotObject.IsInstanceValid(avatar)) return;
-			if (GodotObject.IsInstanceValid(parent) && parent.IsInsideTree() && avatar.GetParent() is null) {
-				if (parent is Node2D parent2D) avatar.Position = parent2D.ToLocal(pos);
-				parent.AddChild(avatar);
-				avatar.GlobalPosition = pos;
-				avatar.ResetPhysicsInterpolation();
-			}
-			if (avatar.GetParent() is null) {
-				avatar.QueueFree();
-				return;
-			}
+		// 宿主在物理步之后调用 OnBallEntered，此处直接向待执行队列投递生成与公告。
+		BallWorld.QueueDeferred(() => {
+			Ball avatar = Main.SpawnTaboo(pos, inherit, ruinName);
+			if (avatar is null) return;
 			string avatarColor = avatar.BodyColor.ToHtml();
 			var snapshot = avatar.CreateAnnouncementSubject(AnnouncementRole.Ruin);
-			// 合并「吞噬圆满」「化形降世」为一条公告日志，并展示新降世禁忌之球的属性。
 			GlData.Announce(
 				$"[color={RuinAccent.ToHtml()}][b]【{ruinName}】[/b][/color]之禁地吞噬圆满，化形[color={avatarColor}][b]【{avatar.名字}·禁忌】[/b][/color]降世——禁忌降世，与万色为敌！\n[font_size=18]{avatar.FormatTabooAttributes()}[/font_size]",
 				AnnouncementKind.RuinAvatar, snapshot);
-		}).CallDeferred();
+		});
 	}
 
 	private void DisableAndFree() {

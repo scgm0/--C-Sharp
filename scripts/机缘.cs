@@ -49,7 +49,6 @@ public partial class 机缘 : Area2D {
 		_halo = GetNode<MeshInstance2D>("Halo");
 		_ring = GetNode<MeshInstance2D>("Ring");
 		_core = GetNodeOrNull<MeshInstance2D>("Core");
-		BodyEntered += OnBodyEntered;
 	}
 
 	/// <summary>公告聚焦期间参与压暗：机缘不是公告目标时整体变暗，公告结束后恢复基础色（普通白 / 百分比彩色由 _Process 持续着色）。</summary>
@@ -85,13 +84,13 @@ public partial class 机缘 : Area2D {
 		if (_core is not null) _core.Modulate = new Color(tint.R, tint.G, tint.B, 1f);
 	}
 
-	private void OnBodyEntered(Node body) {
-		if (_picked || body is not Ball ball) return;
-		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree()) return;
-		// 禁忌之球无法拾取机缘（普通与百分比机缘均不可），机缘保留在原地等待普通武者。
+	public void OnBallEntered(Ball ball) {
+		if (_picked || ball is null || !ball.IsAlive) return;
 		if (ball.禁忌 || GlData.DuelActive) return;
 		_picked = true;
 		ApplyTo(ball);
+
+		// 百分比机缘使用彩虹色拾取反馈。
 		Color fxColor = 百分比 ? OpportunityZone.RainbowColor(_time) : Colors.White;
 		VisualFx.Pickup(GlobalPosition, fxColor);
 		QueueFree();

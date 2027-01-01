@@ -167,7 +167,8 @@ public static class AnnouncementRegistry {
 	}
 
 	/// <summary>显示时解析对象：存活则返回实时节点，否则返回最后记录的位置用于墓碑标记。</summary>
-	public static bool Resolve(AnnouncementSubjectSnapshot snapshot, out Node2D liveNode, out Vector2 position, out bool alive) {
+	public static bool Resolve(AnnouncementSubjectSnapshot snapshot, out Ball liveBall, out Node2D liveNode, out Vector2 position, out bool alive) {
+		liveBall = null;
 		liveNode = null;
 		position = default;
 		alive = false;
@@ -199,11 +200,10 @@ public static class AnnouncementRegistry {
 			if (state.Dead || state.Gone) return true;
 		}
 
-		if (GodotObject.InstanceFromId(snapshot.InstanceId) is Ball ball &&
-			GodotObject.IsInstanceValid(ball) && ball.IsInsideTree() && !ball.IsQueuedForDeletion() &&
-			ball.Generation == snapshot.Generation && !ball.已死) {
-			liveNode = ball;
-			position = ball.GlobalPosition;
+		if (GlData.TryGetBall(snapshot.InstanceId, out var ball) &&
+			ball is { IsAlive: true } && ball.Generation == snapshot.Generation) {
+			liveBall = ball;
+			position = ball.Position;
 			alive = true;
 			return true;
 		}
@@ -272,6 +272,7 @@ public partial class AnnouncementMarker : Node2D {
 	private static readonly Color DeadGray = new(0.86f, 0.90f, 0.97f);
 
 	private AnnouncementSubjectSnapshot _snapshot;
+	private Ball _liveBall;
 	private Node2D _liveNode;
 	private Label _label;
 	private bool _alive;
@@ -306,6 +307,7 @@ public partial class AnnouncementMarker : Node2D {
 
 	public void End() {
 		_snapshot = null;
+		_liveBall = null;
 		_liveNode = null;
 		SetProcess(false);
 		Visible = false;
@@ -342,10 +344,10 @@ public partial class AnnouncementMarker : Node2D {
 		ApplyLabelPosition();
 	}
 
-	private void UpdateResolution() {
+private void UpdateResolution() {
 		if (_snapshot is null) return;
-		AnnouncementRegistry.Resolve(_snapshot, out _liveNode, out Vector2 position, out _alive);
-		GlobalPosition = _liveNode is not null ? _liveNode.GlobalPosition : position;
+		AnnouncementRegistry.Resolve(_snapshot, out _liveBall, out _liveNode, out Vector2 position, out _alive);
+		GlobalPosition = _liveBall is not null ? _liveBall.Position : (_liveNode is not null ? _liveNode.GlobalPosition : position);
 	}
 
 	private void UpdateLabel() {

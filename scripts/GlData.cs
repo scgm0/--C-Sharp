@@ -198,6 +198,8 @@ public partial class GlData : Node {
 	public static void ResetSession() {
 		境界组.Clear();
 		活跃武者.Clear();
+		BallsById.Clear();
+		_nextBallId = 0;
 		AnnouncementRegistry.Clear();
 		Main.SpecialTimePauseActive = false;
 		DuelActive = false;
@@ -217,12 +219,26 @@ public partial class GlData : Node {
 		TabooDied?.Invoke(legacy);
 	}
 
+	private static readonly Dictionary<ulong, Ball> BallsById = new(256);
+	private static ulong _nextBallId;
+
 	public static void RegisterBall(Ball ball) {
-		活跃武者.Add(ball);
+		if (ball is null) return;
+		if (ball.Id == 0) ball.Id = ++_nextBallId;
+		BallsById[ball.Id] = ball;
+		if (!活跃武者.Contains(ball)) 活跃武者.Add(ball);
 	}
 
 	public static void UnregisterBall(Ball ball) {
+		if (ball is null) return;
 		活跃武者.Remove(ball);
+		if (ball.Id != 0 && BallsById.TryGetValue(ball.Id, out var mapped) && ReferenceEquals(mapped, ball)) {
+			BallsById.Remove(ball.Id);
+		}
+	}
+
+	public static bool TryGetBall(ulong id, out Ball ball) {
+		return BallsById.TryGetValue(id, out ball);
 	}
 
 	public static void MainLog(string text, bool announcement = false) {

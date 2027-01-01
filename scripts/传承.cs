@@ -124,7 +124,6 @@ public partial class 传承 : Area2D {
 		_timerTween = CreateTween();
 		_timerTween.TweenProperty(this, TimerPath, 0.0, Duration);
 		_timerTween.TweenCallback(Callable.From(OnCountdownFinished));
-		BodyEntered += OnBodyEntered;
 	}
 
 	private void _EnterRuinState() {
@@ -156,9 +155,8 @@ public partial class 传承 : Area2D {
 		return v;
 	}
 
-	private void OnBodyEntered(Node body) {
-		if (body is not Ball ball || _depleting) return;
-		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree()) return;
+	public void OnBallEntered(Ball ball) {
+		if (ball is null || _depleting || !ball.IsAlive) return;
 		// 只有同阵营武者可安全领取传承；「无」/禁忌之球不会领取四色传承。
 		if (ball.身份 != 身份) return;
 		ClaimByHeir(ball);

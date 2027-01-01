@@ -88,6 +88,7 @@ public partial class Main : Node2D {
 	public static Main Instance { get; private set; }
 
 	[Export] public int 限时 = 100;
+	private static readonly int DuelTestYears = int.TryParse(System.Environment.GetEnvironmentVariable("GDFF_DUEL_YEARS"), out int dy) ? dy : 0;
 
 	public CanvasGroup 地图;
 	public RigidBody2D 红出生点;
@@ -109,6 +110,7 @@ public partial class Main : Node2D {
 	}
 
 	public override void _Ready() {
+		if (DuelTestYears > 0) 限时 = DuelTestYears;
 		_sceneTree = GetTree();
 		_sceneTree.Paused = false;
 		_ending = false;
@@ -141,7 +143,6 @@ public partial class Main : Node2D {
 		_introRect = GetNode<ColorRect>("CanvasLayer2/ColorRect");
 		_introLabel = _introRect.GetNode<Label>("Label");
 		_opportunityPoint = GetNode<RigidBody2D>("%机缘点");
-		_opportunityPoint.BodyEntered += OnOpportunityPointBodyEntered;
 		_transitionDim = GetNodeOrNull<ColorRect>("%TransitionDim");
 		_transitionTitle = GetNodeOrNull<Label>("%TransitionTitle");
 		_transitionSubtitle = GetNodeOrNull<Label>("%TransitionSubtitle");
@@ -168,6 +169,13 @@ public partial class Main : Node2D {
 			ZIndex = 12
 		};
 		AddChild(_announcementMarkers);
+		var ballWorldHost = new BallWorldHost {
+			Name = "BallWorld",
+			ProcessPriority = 100,
+			ProcessMode = ProcessModeEnum.Always
+		};
+		AddChild(ballWorldHost);
+		BallWorld.Init(ballWorldHost, this, _opportunityPoint, _gameplayRoot);
 		SetupFocusCamera();
 
 		ConfigureIntroLabel();
@@ -179,6 +187,7 @@ public partial class Main : Node2D {
 
 	public override void _ExitTree() {
 		ReleaseSpecialTimePause();
+		BallWorld.Shutdown();
 		VisualFx.Shutdown();
 		_announcementMarkers?.Clear();
 		GlData.Instance?.Log -= OnSingletonsOnLog;
@@ -188,9 +197,6 @@ public partial class Main : Node2D {
 		if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
 			_duelField.ArenaEntered -= OnDuelArenaEntered;
 			_duelField.ShowcaseFinished -= OnDuelShowcaseFinished;
-		}
-		if (_opportunityPoint is not null && GodotObject.IsInstanceValid(_opportunityPoint)) {
-			_opportunityPoint.BodyEntered -= OnOpportunityPointBodyEntered;
 		}
 		if (ReferenceEquals(Instance, this)) Instance = null;
 	}
@@ -294,7 +300,7 @@ public partial class Main : Node2D {
 			var ball = balls[i];
 			bool isTarget = false;
 			if (hasAnnouncement) {
-				ulong instanceId = ball.GetInstanceId();
+				ulong instanceId = ball.Id;
 				int generation = ball.Generation;
 				for (int j = 0; j < subjects.Count; j++) {
 					var subject = subjects[j];
@@ -373,8 +379,8 @@ public partial class Main : Node2D {
 		if (active) {
 			var subjects = _currentAnnouncement.Subjects;
 			if (subjects.Count > 0) {
-				AnnouncementRegistry.Resolve(subjects[0], out Node2D liveNode, out Vector2 position, out bool _);
-				Vector2 focus = liveNode is not null ? liveNode.GlobalPosition : position;
+				AnnouncementRegistry.Resolve(subjects[0], out Ball liveBall, out Node2D liveNode, out Vector2 position, out bool _);
+				Vector2 focus = liveNode is not null ? liveNode.GlobalPosition : (liveBall is not null ? liveBall.Position : position);
 				goalZoom = FocusZoom;
 				Vector2 half = new Vector2(ArenaSize.X * 0.5f / goalZoom, ArenaSize.Y * 0.5f / goalZoom);
 				goalPosition = new Vector2(
@@ -421,10 +427,7 @@ public partial class Main : Node2D {
 	}
 
 	private void SpawnBall(string identity, Vector2 pos) {
-		var ball = 出生(identity, pos);
-		if (ball.GetParent() is null) {
-			地图.AddChild(ball);
-		}
+		出生(identity, pos);
 	}
 
 	public override void _PhysicsProcess(double delta) {
@@ -743,7 +746,7 @@ public partial class Main : Node2D {
 		var balls = GlData.活跃武者;
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			ball.Freeze = true;
 			ball.Sleeping = true;
 			ball.LinearVelocity = Vector2.Zero;
@@ -765,9 +768,9 @@ public partial class Main : Node2D {
 	/// 与回复 2% 生命；同一自然年内（按公历年月）仅第一名小球可获得，之后该年不再馈赠，次年重新开放。
 	/// 禁忌之球无法触发或获得此馈赠。
 	/// </summary>
-	private void OnOpportunityPointBodyEntered(Node body) {
-		if (_ending || body is not Ball ball) return;
-		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree() || ball.禁忌) return;
+	public void OnOpportunityPointBallEntered(Ball ball) {
+		if (_ending || ball is null) return;
+		if (!ball.IsAlive || ball.禁忌) return;
 		if (_opportunityGiftYear == 年) return;
 		_opportunityGiftYear = 年;
 
@@ -797,19 +800,21 @@ public partial class Main : Node2D {
 
 	/// <summary>在指定位置生成由禁地圆满化形而来的灰色禁忌之球（归入「无」阵营，无寿命/修为，境界显示「禁忌」）。</summary>
 	public static Ball SpawnTaboo(Vector2 pos, 设定.属性值 inherit, string name = null) {
-		// 先配置禁忌态，再入树/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
-		Ball ball = GlData.Ball.Instantiate<Ball>();
+		// 先配置禁忌态，再加入世界/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
 		string newName = string.IsNullOrEmpty(name) ? GlData.GetGenerateRandomChineseCharacter() : name;
-		ball.GlobalPosition = pos;
-		ball.LinearVelocity = RandomSpawnVelocity();
-		ball.名字 = newName;
-		ball.身份 = 设定.禁忌阵营;
+		Ball ball = new Ball {
+			名字 = newName,
+			身份 = 设定.禁忌阵营,
+			Position = pos,
+			Velocity = RandomSpawnVelocity()
+		};
 		ball.境界 = 设定.境界.武徒;
 		ball.年龄 = 0;
-		ball.AddToGroup(设定.禁忌阵营);
 		ball.ConfigureTaboo(inherit);
-		ball.Ready += ball.出生;
-		ball.Ready += ball.ApplyTabooAfterReady;
+		ball.InitVisual();
+		BallWorld.AddBall(ball);
+		ball.出生();
+		ball.ApplyTabooAfterReady();
 		return ball;
 	}
 
@@ -906,16 +911,18 @@ public partial class Main : Node2D {
 	}
 
 	public static Ball 出生(string 身份, Vector2 pos) {
-		Ball ball = GlData.Ball.Instantiate<Ball>();
 		string newName = GlData.GetGenerateRandomChineseCharacter();
-		ball.GlobalPosition = pos;
-		ball.LinearVelocity = RandomSpawnVelocity();
-		ball.名字 = newName;
-		ball.身份 = 身份;
+		Ball ball = new Ball {
+			名字 = newName,
+			身份 = 身份,
+			Position = pos,
+			Velocity = RandomSpawnVelocity()
+		};
 		ball.境界 = 设定.境界.武徒;
 		ball.年龄 = 0;
-		ball.AddToGroup(身份);
-		ball.Ready += ball.出生;
+		ball.InitVisual();
+		BallWorld.AddBall(ball);
+		ball.出生();
 		return ball;
 	}
 
