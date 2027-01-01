@@ -254,6 +254,9 @@ void fragment() {
 			Gravity = new Vector2F(0f, 0f),
 			ContinuousEnabled = true,
 			SleepEnabled = false,
+			// 像素世界（1 单位 = 1 cm）：默认阈值 1 m/s 经 LengthUnit 换算为 100 px/s，
+			// 会吞掉初速 45 px/s 的球（及低速球-球接触）的弹性恢复冲量；显式设 0 关闭阈值。
+			RestitutionThreshold = 0f,
 			Events = EventMask.ContactBegin
 		});
 		_font = GD.Load<Font>("res://assets/SourceHanSansSC/SourceHanSansSC-Medium.ttf") ?? ThemeDB.FallbackFont;
