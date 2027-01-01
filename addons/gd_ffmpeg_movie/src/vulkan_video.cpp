@@ -149,7 +149,7 @@ bool VulkanVideoEncoder::_find_memory_type(const void *p_mem_props, uint32_t p_t
 }
 
 bool VulkanVideoEncoder::init_render_thread(const Host &p_host, int p_width, int p_height, uint32_t p_fps,
-		int p_bitrate_kbps, double p_quality01, int p_async_depth, std::string &r_error) {
+		int p_bitrate_kbps, double p_quality01, int p_quality_level, int p_async_depth, std::string &r_error) {
 	if (initialized_) {
 		r_error = "already initialized";
 		return false;
@@ -165,8 +165,13 @@ bool VulkanVideoEncoder::init_render_thread(const Host &p_host, int p_width, int
 		r_error = "invalid dimensions for Vulkan Video";
 		return false;
 	}
-	// Vulkan Video qualityLevel [0..6]（越大质量越高/越慢）。可由 GDFF_VK_QUALITY 覆盖。
-	quality_level_ = int(quality01_ * 6.0 + 0.5);
+	// Vulkan Video qualityLevel [0..6]（越大质量越高/越慢）。
+	// 优先顺序：GDFF_VK_QUALITY 环境变量 > 显式 p_quality_level（>=0）> 由 video_quality(0..1) 线性映射。
+	if (p_quality_level >= 0) {
+		quality_level_ = p_quality_level;
+	} else {
+		quality_level_ = int(quality01_ * 6.0 + 0.5);
+	}
 	if (quality_level_ < 0) {
 		quality_level_ = 0;
 	} else if (quality_level_ > 6) {

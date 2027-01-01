@@ -16,6 +16,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/rid.hpp>
@@ -1734,7 +1735,9 @@ void GDFFmpegMovieWriter::_vk_init_render_thread() {
 				err = "viewport format " + std::to_string(int(fmt->get_format())) + " is not R8G8B8A8_UNORM";
 			} else {
 				const double quality = ProjectSettings::get_singleton()->get_setting("editor/movie_writer/video_quality", 0.75);
-				ok = vk_encoder_.init_render_thread(vk_host_, movie_width_, movie_height_, fps_, max_bitrate_kbps_, double(quality), 2, err);
+				const int vk_quality_level = int(ProjectSettings::get_singleton()->get_setting("gd_movie_writer/vulkan_quality_level", -1));
+				const int vk_async_depth = int(ProjectSettings::get_singleton()->get_setting("gd_movie_writer/vulkan_async_depth", 2));
+				ok = vk_encoder_.init_render_thread(vk_host_, movie_width_, movie_height_, fps_, max_bitrate_kbps_, double(quality), vk_quality_level, vk_async_depth, err);
 			}
 		}
 	} else {
@@ -2946,6 +2949,41 @@ void GDFFmpegMovieWriter::_writer_loop() {
 
 static GDFFmpegMovieWriter *g_ffmpeg_movie_writer = nullptr;
 
+// 运行时把 gd_movie_writer/* 注册为带编辑器提示的项目设置（不需要改动引擎）。
+// ProjectSettings.add_property_info 要求设置已存在，因此先用 set_setting 建立条目，
+// 再用 set_initial_value 记录默认值（值未改动的默认项不会被写进 project.godot）。
+// 只做“填充空缺”，不覆盖用户已有的 project.godot 值。
+static void _gdff_register_project_setting(ProjectSettings *ps, const String &p_name, const Variant &p_default, Variant::Type p_type, PropertyHint p_hint, const String &p_hint_string) {
+	if (!ps->has_setting(p_name)) {
+		ps->set_setting(p_name, p_default);
+		ps->set_initial_value(p_name, p_default);
+	}
+	Dictionary info;
+	info["name"] = p_name;
+	info["type"] = int(p_type);
+	info["hint"] = int(p_hint);
+	info["hint_string"] = p_hint_string;
+	ps->add_property_info(info);
+}
+
+static void _gdff_register_project_settings() {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	if (ps == nullptr) {
+		return;
+	}
+	// encoder 使用字符串枚举下拉：auto 会根据可用性优先 Vulkan Video（零拷贝）再 NVENC SDK。
+	_gdff_register_project_setting(ps, "gd_movie_writer/encoder", String("auto"), Variant::STRING, PROPERTY_HINT_ENUM, "auto,vulkan_video,hevc_nvenc,h264_nvenc,hevc_qsv,libx264,libx265");
+	_gdff_register_project_setting(ps, "gd_movie_writer/chroma", String("auto"), Variant::STRING, PROPERTY_HINT_ENUM, "auto,420,444");
+	_gdff_register_project_setting(ps, "gd_movie_writer/preset", String("p6"), Variant::STRING, PROPERTY_HINT_ENUM, "p1,p2,p3,p4,p5,p6,p7");
+	_gdff_register_project_setting(ps, "gd_movie_writer/aq", true, Variant::BOOL, PROPERTY_HINT_NONE, "");
+	_gdff_register_project_setting(ps, "gd_movie_writer/max_bitrate_kbps", 12000, Variant::INT, PROPERTY_HINT_RANGE, "500,100000,1");
+	_gdff_register_project_setting(ps, "gd_movie_writer/ffmpeg_path", String("ffmpeg"), Variant::STRING, PROPERTY_HINT_NONE, "");
+	// Vulkan Video 专用的 qualityLevel [0..6]；-1 表示跟随 editor/movie_writer/video_quality 自动映射。
+	_gdff_register_project_setting(ps, "gd_movie_writer/vulkan_quality_level", -1, Variant::INT, PROPERTY_HINT_RANGE, "-1,6,1");
+	// Vulkan Video / FFmpeg hevc_vulkan 编码队列异步深度（默认 2；越大吞吐越高、延迟越高、占用帧数越多）。
+	_gdff_register_project_setting(ps, "gd_movie_writer/vulkan_async_depth", 2, Variant::INT, PROPERTY_HINT_RANGE, "1,8,1");
+}
+
 void initialize_gd_ffmpeg_movie_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
@@ -2954,6 +2992,7 @@ void initialize_gd_ffmpeg_movie_module(ModuleInitializationLevel p_level) {
 	::signal(SIGPIPE, SIG_IGN);
 #endif
 	GDREGISTER_CLASS(GDFFmpegMovieWriter);
+	_gdff_register_project_settings();
 	if (g_ffmpeg_movie_writer == nullptr) {
 		g_ffmpeg_movie_writer = memnew(GDFFmpegMovieWriter);
 		MovieWriter::add_writer(g_ffmpeg_movie_writer);

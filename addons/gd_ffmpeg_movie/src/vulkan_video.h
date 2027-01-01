@@ -45,8 +45,10 @@ public:
 	~VulkanVideoEncoder();
 
 	// 必须在渲染线程调用（通过 RenderingServer::call_on_render_thread）。
+	// p_quality_level: Vulkan Video qualityLevel [0..6]；-1 表示按 p_quality01 (0..1) 自动映射。
+	// p_async_depth: FFmpeg hevc_vulkan 编码队列深度（>=1，默认 2）。
 	bool init_render_thread(const Host &p_host, int p_width, int p_height, uint32_t p_fps,
-			int p_bitrate_kbps, double p_quality01, int p_async_depth, std::string &r_error);
+			int p_bitrate_kbps, double p_quality01, int p_quality_level, int p_async_depth, std::string &r_error);
 	// 每帧在渲染线程调用：从池取 AVVkFrame，插入 driver callback 与 timeline 同步。
 	bool submit_frame_render_thread(int64_t p_pts, std::string &r_error);
 	// 释放全部 Vulkan + FFmpeg 资源（渲染线程）。

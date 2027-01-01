@@ -52,9 +52,13 @@ Godot 的 GDExtension `MovieWriter`：把视频帧和音频送入编码器，输
 | `gd_movie_writer/aq` | `true` | NVENC 空间自适应量化（spatial AQ，强度 10）。设为 `false` 可显著提升录制速度（1080p60 HEVC 实测 1800 帧 197→234 fps、`encode` 4.32→2.73 ms/帧，约快 15~20%），代价是码率/文件体积约增 5%（9.66→9.95 Mb/s）；同源离线对比 AQ 开/关 PSNR≈53 dB、SSIM≈0.999，画质差异很小。仅 SDK 模式生效；录制时也可用 `GDFF_NV_AQ=0/1` 临时覆盖 |
 | `gd_movie_writer/chroma` | `auto` | `auto`：默认使用 4:2:0；`420`：同 4:2:0；`444`：显式请求 4:4:4（软件解码开销大、部分播放器不支持；auto 编码器会优先 h264_nvenc） |
 | `gd_movie_writer/ffmpeg_path` | `ffmpeg` | FFmpeg 路径（PATH 或绝对路径） |
-| `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；Vulkan Video 路径映射为 qualityLevel 0..6；1.0 → 16（高画质），默认 0.75 → 24 |
+| `gd_movie_writer/vulkan_quality_level` | `-1` | Vulkan Video 专用 qualityLevel 0..6（越大画质越高/越慢；GTX 1650 驱动上限 6）。`-1` 表示按 `editor/movie_writer/video_quality` 线性映射 `int(q*6+0.5)`；显式 0..6 直接指定，不再受 `video_quality` 影响。仅 Vulkan Video 路径生效；`GDFF_VK_QUALITY` 环境变量优先级最高 |
+| `gd_movie_writer/vulkan_async_depth` | `2` | Vulkan Video / FFmpeg `hevc_vulkan` 编码队列异步深度 1..8：越大吞吐越高但延迟与在飞帧数越多。也可用 `GDFF_VK_ASYNC_DEPTH` 覆盖 |
+| `editor/movie_writer/video_quality` | `0.75` | 映射到 16..46（NVENC `-cq` / SDK targetQuality、x264/x265 `-crf`）；Vulkan Video 路径线性映射为 qualityLevel `0..6`（`int(q*6+0.5)`：0.5→3、0.75→5、1.0→6；可用 `gd_movie_writer/vulkan_quality_level` 或 `GDFF_VK_QUALITY` 覆盖）。1.0 → 16（高画质），默认 0.75 → 24 |
 
-Vulkan Video 路径相关环境变量：`GDFF_VULKAN_VIDEO=1`（不写项目设置也可启用）、`GDFF_VULKAN_VIDEO=0`（强制关闭，`auto` 走旧的 NVENC SDK 默认路径）、`GDFF_VK_QUALITY=0..6`（Vulkan Video qualityLevel，默认 0 最快、6 画质最高）、`GDFF_VK_ASYNC_DEPTH`（FFmpeg 编码队列深度，默认 2）。该路径要求：主视口为 RGBA8（非 HDR）、视口尺寸等于录制分辨率（不支持录制中窗口缩放）、设备具备 `VK_KHR_video_queue/video_encode_queue/video_encode_h265/video_maintenance1`（GTX 1650 + 驱动 620.85.02 已验证）；否则自动回退 NVENC SDK 并给出 WARNING。
+`gd_movie_writer/*` 在扩展初始化时通过 `ProjectSettings.add_property_info()` 动态注册编辑器提示（不改引擎）：`encoder`/`chroma`/`preset` 为字符串枚举下拉，`max_bitrate_kbps`/`vulkan_quality_level`/`vulkan_async_depth` 为数值范围，`aq` 为布尔。只填充空缺项，不覆盖 `project.godot` 中已有值；保持默认值的项不会写入 `project.godot`，在编辑器 Project Settings 中改过后才会持久化。
+
+Vulkan Video 路径相关环境变量：`GDFF_VULKAN_VIDEO=1`（不写项目设置也可启用）、`GDFF_VULKAN_VIDEO=0`（强制关闭，`auto` 走旧的 NVENC SDK 默认路径）、`GDFF_VK_QUALITY=0..6`（覆盖 `gd_movie_writer/vulkan_quality_level`）、`GDFF_VK_ASYNC_DEPTH`（覆盖 `gd_movie_writer/vulkan_async_depth`）。该路径要求：主视口为 RGBA8（非 HDR）、视口尺寸等于录制分辨率（不支持录制中窗口缩放）、设备具备 `VK_KHR_video_queue/video_encode_queue/video_encode_h265/video_maintenance1`（GTX 1650 + 驱动 620.85.02 已验证）；否则自动回退 NVENC SDK 并给出 WARNING。
 
 `editor/movie_writer/movie_file` 需以 `.mkv` 或 `.mp4` 结尾才会选中本扩展；`.avi`/`.png` 仍由 Godot 内置写入器处理。
 
