@@ -308,6 +308,12 @@ public partial class MusicPlayer : Node {
 			_songs.Clear();
 			_songs.AddRange(songs);
 			_queue = BuildShuffledOrder(null);
+			// 启动首曲优先从本地缓存中随机挑选，避免第一首在线下载等待。
+			SongInfo? cachedFirst = PickCachedFirst(_songs);
+			if (cachedFirst is not null) {
+				int cachedIndex = _queue.FindIndex(s => s.Id == cachedFirst.Id);
+				if (cachedIndex > 0) (_queue[0], _queue[cachedIndex]) = (_queue[cachedIndex], _queue[0]);
+			}
 			_queueIndex = -1;
 			_pendingShuffle = null;
 			if (_songs.Count == 0) {
@@ -533,6 +539,28 @@ public partial class MusicPlayer : Node {
 			(list[0], list[swap]) = (list[swap], list[0]);
 		}
 		return list;
+	}
+
+	/// <summary>从本地缓存（music/*.mp3）中随机挑选一首存在于当前歌单且大小有效的曲目，
+	/// 作为启动首曲直接命中缓存，避免首次等待在线下载。</summary>
+	private static SongInfo? PickCachedFirst(List<SongInfo> songs) {
+		if (!Directory.Exists(CacheDir)) return null;
+		var byId = new Dictionary<long, SongInfo>(songs.Count);
+		foreach (SongInfo song in songs) byId[song.Id] = song;
+		var cached = new List<SongInfo>();
+		try {
+			foreach (string path in Directory.EnumerateFiles(CacheDir, "*.mp3")) {
+				if (!long.TryParse(Path.GetFileNameWithoutExtension(path), out long id)) continue;
+				if (!byId.TryGetValue(id, out SongInfo? song)) continue;
+				try {
+					if (new FileInfo(path).Length > PrefetchMinBytes) cached.Add(song);
+				} catch (IOException) { }
+			}
+		} catch (Exception e) {
+			GD.PrintErr($"[MusicPlayer] 扫描本地缓存失败：{e.Message}");
+		}
+		if (cached.Count == 0) return null;
+		return cached[Random.Shared.Next(cached.Count)];
 	}
 
 	private SongInfo? NextSong() {
