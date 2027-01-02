@@ -205,7 +205,9 @@ public partial class 决斗场 : Node2D {
 		_lastStatus = "";
 
 		var roles = new Dictionary<Ball, string>();
-		var roster = SelectRosterWithRoles(GlData.活跃武者, roles);
+		var activeBalls = new List<Ball>(256);
+		BallWorld.CopyActiveBallsTo(activeBalls);
+		var roster = SelectRosterWithRoles(activeBalls, roles);
 		_entryRoles.Clear();
 		for (int i = 0; i < roster.Count; i++) {
 			_entryRoles.Add(roles.TryGetValue(roster[i], out var role) ? role : "入场");
@@ -246,13 +248,13 @@ public partial class 决斗场 : Node2D {
 			_arenaVisible = false;
 		}
 
-		// 参战球加入决斗场并重新登记为活跃武者。
+		// 参战球加入决斗场并重新登记到花名册末尾。
 		// 标题亮名展示阶段（deferBattle）先放进高于 TransitionLayer 的 ShowcaseLayer，避免被标题暗幕压暗；
 		// 入阵后由 EnterArena 移回决斗场世界节点，正常参与物理与渲染。
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			GlData.活跃武者.Remove(ball);
 			GlData.RegisterBall(ball);
+			BallWorld.MoveToRosterEnd(ball);
 		}
 		if (deferBattle) {
 			for (int i = 0; i < _fighters.Count; i++) _fighters[i].HideLeaderBadges();
@@ -302,8 +304,8 @@ public partial class 决斗场 : Node2D {
 			Vector2 velocity = ball.LinearVelocity;
 			bool frozen = ball.Freeze;
 			ball.Stage = BallStage.Duel;
-			GlData.活跃武者.Remove(ball);
 			GlData.RegisterBall(ball);
+			BallWorld.MoveToRosterEnd(ball);
 			ball.GlobalPosition = worldPos;
 			ball.LinearVelocity = velocity;
 			ball.Freeze = frozen;
@@ -648,7 +650,7 @@ public partial class 决斗场 : Node2D {
 		}
 	}
 
-	// 比较器约定：返回负数者优先（更优）。并列按活跃武者顺序保持稳定。
+	// 比较器约定：返回负数者优先（更优）。并列按花名册顺序保持稳定。
 	private static int CompareRealm(Ball a, Ball b) {
 		int c = ((int)b.境界).CompareTo((int)a.境界);
 		if (c != 0) return c;

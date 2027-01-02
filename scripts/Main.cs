@@ -10,6 +10,7 @@ public partial class Main : Node2D {
 	private static readonly StringName BlinkName = "闪烁";
 	private const double LogInterval = 0.05;
 	private readonly Queue<string> _logs = new(64);
+	private readonly List<Ball> _activeScratch = new(256);
 	private bool _logHasEntry;
 	private double _logCooldown;
 	private readonly List<AnnouncementData> _announcementQueue = new(8);
@@ -293,7 +294,8 @@ public partial class Main : Node2D {
 	}
 
 	private void UpdateBallFocus() {
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		bool hasAnnouncement = _currentAnnouncement is not null && _currentAnnouncement.Subjects.Count > 0;
 		var subjects = hasAnnouncement ? _currentAnnouncement.Subjects : null;
 		for (int i = 0; i < balls.Count; i++) {
@@ -520,7 +522,8 @@ public partial class Main : Node2D {
 
 	private void _OnTimerTimeout() {
 		月 += 1;
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		int count = balls.Count;
 		for (int i = 0; i < count; i++) {
 			balls[i].过月();
@@ -530,10 +533,12 @@ public partial class Main : Node2D {
 			月 = 1;
 			年 += 1;
 			GlData.当前年 = 年;
-			for (int i = 0; i < balls.Count; ) {
+			// 快照遍历（复刻原 List 边遍历边删除的语义：过年后死亡/移除者跳过，其余逐一处理）。
+			BallWorld.CopyActiveBallsTo(balls);
+			for (int i = 0; i < balls.Count; i++) {
 				var ball = balls[i];
+				if (ball is null || !ball.IsAlive) continue;
 				ball.过年();
-				if (i < balls.Count && ReferenceEquals(balls[i], ball)) i++;
 			}
 
 			if (年 > 限时) {
@@ -562,7 +567,8 @@ public partial class Main : Node2D {
 		var realmTop = 境界榜.榜首;
 		var killTop = 杀戮榜.榜首;
 		var aptitudeTop = 资质榜.榜首;
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
 			int mask = 0;
@@ -722,7 +728,8 @@ public partial class Main : Node2D {
 
 	/// <summary>年满转场开始时冻结大世界：停止球运动与地图动画，避免黑幕淡入期间世界继续变化。</summary>
 	private void FreezeWorldForTransition() {
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
 			if (ball is null || !ball.IsAlive) continue;
@@ -837,7 +844,8 @@ public partial class Main : Node2D {
 		currentYear = 0.0;
 		var main = Instance;
 		if (main is not null && GodotObject.IsInstanceValid(main)) currentYear = main.年;
-		var balls = GlData.活跃武者;
+		var balls = main is not null && GodotObject.IsInstanceValid(main) ? main._activeScratch : new List<Ball>(256);
+		BallWorld.CopyActiveBallsTo(balls);
 		int count = 0;
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];

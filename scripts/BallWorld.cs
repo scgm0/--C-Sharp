@@ -4,9 +4,7 @@ using Arch.Core;
 using Godot;
 using RecursiveAI.OnePhysics;
 using RecursiveAI.OnePhysics.Physics2D;
-using RecursiveAI.OnePhysics.Fields;
 using Vector2D = RecursiveAI.OneMath.Vector2D;
-using Vector3D = RecursiveAI.OneMath.Vector3D;
 using Vector2F = RecursiveAI.OneMath.Vector2F;
 
 namespace 球武道.scripts;
@@ -51,6 +49,12 @@ public static class BallWorld {
 		return false;
 	}
 	public static void ClearFieldObjects() => Host?.ClearFieldObjects();
+
+	public static void MarkActive(Ball ball) => Host?.MarkActive(ball);
+	public static void MoveToRosterEnd(Ball ball) => Host?.MoveToRosterEnd(ball);
+	public static void ForgetBall(Ball ball) => Host?.ForgetBall(ball);
+	public static void ClearRoster() => Host?.ClearRoster();
+	public static int CopyActiveBallsTo(List<Ball> destination) => Host?.CopyActiveBallsTo(destination) ?? 0;
 }
 
 /// <summary>
@@ -71,14 +75,7 @@ internal sealed class FieldVisual {
 	public float LastGrowthValue = -1f;
 	public int LastFlashGrowth = -2;
 	public float LastFlashPulse = -1f;
-	// 禁地的 OnePhysics 引力场（Gravity < 0 时创建；成长更新 Strength，销毁时释放）
-	public Field GravityField;
-	public float LastGravity;
-
 	public void Dispose() {
-		if (GravityField.IsValid) GravityField.Destroy();
-		GravityField = default;
-		LastGravity = 0f;
 		if (ParticleRid.IsValid) RenderingServer.FreeRid(ParticleRid);
 		ParticleRid = default;
 		foreach (Rid rid in new[] { RingRid, CoreRid, AuraRid, SquareRid, TimerRid, GrowthRingRid, ParticleLayerRid }) {
@@ -102,6 +99,8 @@ public partial class BallWorldHost : Node2D {
 		public Vector2 SyncedPos;
 		public Vector2 SyncedVel;
 		public float SyncedMass;
+		/// <summary>花名册顺序（出生 / 决斗重排时递增）；同序时按实体 Id 保证确定性。</summary>
+		public long RosterOrder;
 	}
 
 	// ECS 组件：死亡延迟清理计时（替代原宿主 _dead 列表）
@@ -122,6 +121,10 @@ public partial class BallWorldHost : Node2D {
 
 	private const int MaxInstances = 256;
 	private const float BallRadius = 19.5f;
+	// 禁地引力场：原 Godot Area2D 圆半径 60 与球 r=19.5 的形状重叠 → 球心距 ≤ 79.5 生效。
+	private const float RuinGravityRadius = 60f + BallRadius;
+	// 原 Godot gravity_point_unit_distance = 40 → 40² = 1600。
+	private const float RuinGravityUnitDistSq = 40f * 40f;
 
 	private const string CircleShaderCode = """
 shader_type canvas_item;
@@ -250,11 +253,18 @@ void fragment() {
 		public int RealmFontSize = -1;
 		public bool Taboo;
 		public Color BodyColor;
-		public Rid TextRid;
-		public Rid TextParentRid;
+		public Rid NameRid;
+		public Rid NameParentRid;
+		public Rid InfoRid;
+		public Rid InfoParentRid;
+		public int DrawOrder;
 		public Color LastModulate;
-		public bool HasLastModulate;
+		public bool HasNameModulate;
+		public bool HasInfoModulate;
+		public bool HasNameVisible;
+		public bool HasInfoVisible;
 	}
+	private int _nextTextOrder;
 	private readonly Dictionary<Ball, BallRenderCache> _renderCache = new(256);
 	private struct VisibleBall {
 		public Ball Ball;
@@ -270,7 +280,7 @@ void fragment() {
 		public float[] BodyBuf = null!;
 		public int GlowStride, CultStride, BodyStride;
 		public int GlowCount, CultCount, BodyCount;
-		public Rid GlowRid, CultRid, BodyRid, TextRid, BadgeRid;
+		public Rid GlowRid, CultRid, InfoRid, BodyRid, TipRid, NameRid, BadgeRid;
 		public Rid GlowMMRid, CultMMRid, BodyMMRid;
 		public ShaderMaterial GlowMat = null!, CultMat = null!, BodyMat = null!;
 		public MultiMesh GlowMM = null!, CultMM = null!, BodyMM = null!;
@@ -290,10 +300,19 @@ void fragment() {
 	private readonly Dictionary<Ball, Entity> _ballEntity = new(256);
 	private int _ballCount;
 	private readonly List<Ball> _ballScratch = new(256);
+	// 花名册（原 GlData.活跃武者）作为 ECS BallComp 的派生视图：RosterOrder 由 MarkActive/MoveToRosterEnd 分配。
+	private long _rosterSeq;
+	private int _rosterVersion = 1;
+	private int _rosterCacheVersion;
+	private readonly List<Ball> _rosterCache = new(256);
+	private readonly List<(long Order, Ball Ball)> _rosterSortScratch = new(256);
 	private readonly List<Ball> _deadScratch = new(16);
 	private readonly List<Entity> _fieldRemoveScratch = new(16);
 	private readonly List<(Ball owner, Ball other)> _contacts = new(64);
 	private readonly List<(Ball owner, Ball other)> _contactScratch = new(64);
+	// 每物理步每对碰撞球只把第一条回调视为“先回调方”（对方速度取碰撞前值），复现原 Godot 逐体同步时序。
+	private readonly HashSet<(ulong, ulong)> _contactPairs = new(64);
+	private readonly List<(Vector2 Pos, float Gravity)> _ruinGravityScratch = new(8);
 	private readonly List<Action> _deferred = new(8);
 	private readonly List<Action> _deferredScratch = new(8);
 	private ChunkForEach<BallComp> _pushChunk = null!;
@@ -357,6 +376,10 @@ void fragment() {
 		_opportunityPoint = opportunityPoint;
 		_gameplayRoot = gameplayRoot;
 		_ecs = Arch.Core.World.Create();
+		_rosterSeq = 0;
+		_rosterVersion++;
+		_rosterCache.Clear();
+		_rosterSortScratch.Clear();
 		_ballQuery = new QueryDescription().WithAll<BallComp>();
 		_deadQuery = new QueryDescription().WithAll<BallComp, DeadComp>();
 		_opportunityQuery = new QueryDescription().WithAll<OpportunityComp>();
@@ -495,6 +518,61 @@ void fragment() {
 		if (_ballEntity.TryGetValue(ball, out Entity de) && !_ecs.Has<DeadComp>(de)) {
 			_ecs.Add(de, new DeadComp { Remaining = 2f });
 		}
+		_rosterVersion++;
+	}
+
+	// ---------------------------------------------------------------- active roster (derived from ECS)
+
+	/// <summary>球出生完成注册：分配花名册序号（对应原 GlData.活跃武者.Add 的出生顺序）。</summary>
+	public void MarkActive(Ball ball) {
+		if (ball is null || !_ballEntity.TryGetValue(ball, out Entity e)) return;
+		ref BallComp c = ref _ecs.Get<BallComp>(e);
+		if (c.RosterOrder != 0) return;
+		c.RosterOrder = ++_rosterSeq;
+		_rosterVersion++;
+	}
+
+	/// <summary>决斗参战球重新登记：移到花名册末尾（对应原 List.Remove + Add，保持各队列顺序稳定）。</summary>
+	public void MoveToRosterEnd(Ball ball) {
+		if (ball is null || !_ballEntity.TryGetValue(ball, out Entity e)) return;
+		ref BallComp c = ref _ecs.Get<BallComp>(e);
+		c.RosterOrder = ++_rosterSeq;
+		_rosterVersion++;
+	}
+
+	public void ClearRoster() {
+		_rosterVersion++;
+		_rosterCache.Clear();
+	}
+
+	/// <summary>使花名册缓存失效（死亡/移除时调用；实际过滤由 IsAlive 与重建完成）。</summary>
+	public void ForgetBall(Ball ball) {
+		_rosterVersion++;
+	}
+
+	/// <summary>把当前存活且已注册（RosterOrder 非 0）的球按花名册顺序复制到 destination（返回数量）。</summary>
+	public int CopyActiveBallsTo(List<Ball> destination) {
+		destination.Clear();
+		if (_rosterCacheVersion != _rosterVersion) {
+			_rosterCache.Clear();
+			_rosterSortScratch.Clear();
+			foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+				Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+				for (int i = 0; i < comps.Length; i++) {
+					BallComp c = comps[i];
+					if (c.RosterOrder == 0 || c.Ball is null) continue;
+					_rosterSortScratch.Add((c.RosterOrder, c.Ball));
+				}
+			}
+			_rosterSortScratch.Sort(static (a, b) => a.Order.CompareTo(b.Order));
+			for (int i = 0; i < _rosterSortScratch.Count; i++) {
+				Ball b = _rosterSortScratch[i].Ball;
+				if (b is not null && b.IsAlive) _rosterCache.Add(b);
+			}
+			_rosterCacheVersion = _rosterVersion;
+		}
+		if (_rosterCache.Count > 0) destination.AddRange(_rosterCache);
+		return destination.Count;
 	}
 
 	public void QueueDeferred(Action action) {
@@ -525,9 +603,12 @@ void fragment() {
 		if (ball is null) return;
 		ball.ReleaseAllTipRids();
 		if (_renderCache.TryGetValue(ball, out var rc)) {
-			if (rc.TextRid.IsValid) RenderingServer.FreeRid(rc.TextRid);
-			rc.TextRid = default;
-			rc.TextParentRid = default;
+			if (rc.NameRid.IsValid) RenderingServer.FreeRid(rc.NameRid);
+			if (rc.InfoRid.IsValid) RenderingServer.FreeRid(rc.InfoRid);
+			rc.NameRid = default;
+			rc.NameParentRid = default;
+			rc.InfoRid = default;
+			rc.InfoParentRid = default;
 			_renderCache.Remove(ball);
 		}
 		RemoveBody(ball);
@@ -536,6 +617,7 @@ void fragment() {
 			_ecs.Destroy(e);
 			_ballCount--;
 		}
+		_rosterVersion++;
 	}
 
 	// ---------------------------------------------------------------- simulation
@@ -553,6 +635,7 @@ void fragment() {
 				RemoveBody(ref c, ball);
 				continue;
 			}
+			ball.PreStepVelocity = ball.Velocity;
 			if (!c.Body.IsValid) {
 				EnsureBody(ref c);
 				continue;
@@ -608,6 +691,7 @@ void fragment() {
 		int steps = 0;
 		while (_accum + 1e-5f >= FixedStep && steps < 4) {
 			PushDirty();
+			ApplyRuinGravity();
 			if (!SkipPhysics) _physics.Step(FixedStep);
 			SyncBackFromPhysics();
 			ProcessContacts();
@@ -669,17 +753,77 @@ void fragment() {
 
 	private void ProcessContacts() {
 		// 处理球-球接触事件（每个 body 自己的 OnCollisionEnter 各触发一次，等价原 Godot BodyEntered）。
-		if (_contacts.Count == 0) return;
+		if (_contacts.Count == 0) {
+			_contactPairs.Clear();
+			return;
+		}
 		int count = _contacts.Count;
 		_contactScratch.Clear();
 		for (int i = 0; i < count; i++) _contactScratch.Add(_contacts[i]);
 		_contacts.Clear();
+		_contactPairs.Clear();
 		for (int i = 0; i < count; i++) {
 			var (owner, other) = _contactScratch[i];
 			if (owner is null || other is null) continue;
 			if (!owner.IsAlive || !other.IsAlive) continue;
-			owner.OnBallEntered(other);
+			// 原 Godot 按 body 逐个 _sync_body_state 并触发 BodyEntered：先回调方自身速度已更新、但仍看到对方碰撞前的旧速度；
+			// 后回调方双方都已是碰撞后速度。用 pair 去重决定 who is first，复现“有概率双方都不攻击/仅后回调方秒杀”。
+			ulong ia = owner.Id, ib = other.Id;
+			bool first = _contactPairs.Add(ia < ib ? (ia, ib) : (ib, ia));
+			owner.OnBallEntered(other, first);
 		}
+		_contactPairs.Clear();
+	}
+
+	/// <summary>
+	/// 复现原 Godot Area2D 点引力（禁地子 Area2D：gravity_point=true, gravity_point_unit_distance=40,
+	/// center=禁地位置, gravity=负值, 圆半径 60 与球 r=19.5 形状重叠 → 球心距 ≤79.5 生效）：
+	/// a = (center - pos)/d * (gravity * 1600 / d²) * GravityScale(1 - realm*0.2)。
+	/// 原 Ball.GravityScale = 1 - realm*0.2：realm 0..4 向外推、realm 5 无作用、realm 6..10 反向（向内吸）。
+	/// 机缘点 gravity_scale = 0，不受影响；仅对球体施力。
+	/// </summary>
+	private void ApplyRuinGravity() {
+		_ruinGravityScratch.Clear();
+		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
+			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				禁地 r = comps[i].Obj;
+				if (r is null || r.Removed || r.Depleting || r.Gravity >= 0f) continue;
+				_ruinGravityScratch.Add((r.Position, r.Gravity));
+			}
+		}
+		if (_ruinGravityScratch.Count == 0) return;
+		const float radiusSq = RuinGravityRadius * RuinGravityRadius;
+		int ruinCount = _ruinGravityScratch.Count;
+		foreach (ref var chunk in _ecs.Query(in _ballQuery)) {
+			Span<BallComp> comps = chunk.GetUsedSpan<BallComp>();
+			for (int i = 0; i < comps.Length; i++) {
+				ref BallComp c = ref comps[i];
+				if (!c.Body.IsValid) continue;
+				Ball ball = c.Ball;
+				if (ball is null || !ball.IsAlive) continue;
+				float gs = 1f - (int)ball.境界 * 0.2f;
+				if (gs == 0f) continue;
+				Vector2 p = ball.Position;
+				float ax = 0f, ay = 0f;
+				for (int ri = 0; ri < ruinCount; ri++) {
+					var (rpos, rg) = _ruinGravityScratch[ri];
+					float dx = rpos.X - p.X;
+					float dy = rpos.Y - p.Y;
+					float d2 = dx * dx + dy * dy;
+					if (d2 > radiusSq || d2 <= 1e-6f) continue;
+					float s = rg * RuinGravityUnitDistSq / d2 * gs;
+					float inv = 1f / Mathf.Sqrt(d2);
+					ax += dx * s * inv;
+					ay += dy * s * inv;
+				}
+				if (ax != 0f || ay != 0f) {
+					float m = Mathf.Max(ball.Mass, 0.001f);
+					c.Body.ApplyForce(new Vector2F(ax * m, ay * m));
+				}
+			}
+		}
+		_ruinGravityScratch.Clear();
 	}
 
 	private void DetectStationaryInteractions() {
@@ -746,6 +890,7 @@ void fragment() {
 	// ---------------------------------------------------------------- rendering
 
 	private void InitializeRendering() {
+		_nextTextOrder = 0;
 		_group0 = CreateGroup(GetCanvasItem());
 		_showcaseCanvas = new CanvasLayer { Name = "BallWorldShowcase", Layer = 3 };
 		AddChild(_showcaseCanvas);
@@ -792,11 +937,15 @@ void fragment() {
 		g.CultBuf = new float[MaxInstances * g.CultStride];
 		g.BodyBuf = new float[MaxInstances * g.BodyStride];
 
-		g.GlowRid = CreateCanvasRid(parentCanvasRid, g.GlowMat.GetRid(), 3);
-		g.CultRid = CreateCanvasRid(parentCanvasRid, g.CultMat.GetRid(), 4);
-		g.BodyRid = CreateCanvasRid(parentCanvasRid, g.BodyMat.GetRid(), 5);
-		g.TextRid = CreateCanvasRid(parentCanvasRid, default, 12);
-		g.BadgeRid = CreateCanvasRid(parentCanvasRid, default, 16);
+		// 旧 scenes/ball.tscn 的有效层级（根 5 + 相对 z）：Glow 3 < 修为 4 / 境界+年龄 4 < Body 5 < 提示条 6 < 名字 15 < 徽章 16。
+		// 每层独立 CanvasItem + 固定唯一 drawIndex，避免同父同 z/index 时引擎不稳定排序造成层级跳变。
+		g.GlowRid = CreateCanvasRid(parentCanvasRid, g.GlowMat.GetRid(), 3, 100);
+		g.CultRid = CreateCanvasRid(parentCanvasRid, g.CultMat.GetRid(), 4, 110);
+		g.InfoRid = CreateCanvasRid(parentCanvasRid, default, 4, 120);
+		g.BodyRid = CreateCanvasRid(parentCanvasRid, g.BodyMat.GetRid(), 5, 130);
+		g.TipRid = CreateCanvasRid(parentCanvasRid, default, 6, 140);
+		g.NameRid = CreateCanvasRid(parentCanvasRid, default, 15, 150);
+		g.BadgeRid = CreateCanvasRid(parentCanvasRid, default, 16, 160);
 		return g;
 	}
 
@@ -813,11 +962,12 @@ void fragment() {
 		return mm;
 	}
 
-	private static Rid CreateCanvasRid(Rid parentCanvasRid, Rid materialRid, int zIndex) {
+	private static Rid CreateCanvasRid(Rid parentCanvasRid, Rid materialRid, int zIndex, int drawIndex) {
 		Rid rid = RenderingServer.CanvasItemCreate();
 		RenderingServer.CanvasItemSetParent(rid, parentCanvasRid);
 		RenderingServer.CanvasItemSetInterpolated(rid, false);
 		RenderingServer.CanvasItemSetZIndex(rid, zIndex);
+		RenderingServer.CanvasItemSetDrawIndex(rid, drawIndex);
 		if (materialRid.IsValid) RenderingServer.CanvasItemSetMaterial(rid, materialRid);
 		RenderingServer.CanvasItemSetVisible(rid, true);
 		return rid;
@@ -839,9 +989,16 @@ void fragment() {
 	// 无节点场景物件：数据类（机缘/传承/禁地）在宿主列表里，视觉/粒子全部由 RenderingServer 直接绘制。
 
 	private ulong AllocateFieldId() => FieldIdBase | (++_nextFieldId) | 1UL;
+	private int _nextFieldDrawIndex = 1000;
+	private int AllocateFieldDrawIndex() {
+		int v = _nextFieldDrawIndex;
+		_nextFieldDrawIndex += 10;
+		return v;
+	}
 
 	/// <summary>创建共享的着色器/网格/纹理/粒子资源；仅供 Initialize 调用一次。</summary>
 	private void InitializeFieldObjects() {
+		_nextFieldDrawIndex = 1000;
 		Shader? circle = GD.Load<Shader>("res://assets/circle.gdshader");
 		_fieldCircleShader = circle ?? new Shader { Code = CircleShaderCode };
 		Shader? aura = GD.Load<Shader>("res://assets/ruin_aura.gdshader");
@@ -934,8 +1091,9 @@ void fragment() {
 		Rid parent = GetCanvasItem();
 		v.RingMat = CreateCircleFieldMat(0.72f, 0.9f, 0.04f, 1f);
 		v.CoreMat = CreateCircleFieldMat(0f, 0.62f, 0.18f, 1f);
-		v.RingRid = CreateFieldCanvas(parent, 0, 1000, v.RingMat.GetRid());
-		v.CoreRid = CreateFieldCanvas(parent, 0, 1001, v.CoreMat.GetRid());
+		int baseIndex = AllocateFieldDrawIndex();
+		v.RingRid = CreateFieldCanvas(parent, 0, baseIndex, v.RingMat.GetRid());
+		v.CoreRid = CreateFieldCanvas(parent, 0, baseIndex + 1, v.CoreMat.GetRid());
 		return v;
 	}
 
@@ -944,9 +1102,10 @@ void fragment() {
 		Rid parent = GetCanvasItem();
 		v.AuraMat = CreateAuraFieldMat(0f, 0f, b.FactionModulate);
 		v.TimerMat = CreateCircleFieldMat(0.8f, 0.92f, 0.05f, b.计时进度 / 100f);
-		v.AuraRid = CreateFieldCanvas(parent, -1, 2000, v.AuraMat.GetRid());
-		v.SquareRid = CreateFieldCanvas(parent, -1, 2001, default);
-		v.TimerRid = CreateFieldCanvas(parent, -1, 2002, v.TimerMat.GetRid());
+		int baseIndex = AllocateFieldDrawIndex();
+		v.AuraRid = CreateFieldCanvas(parent, -1, baseIndex, v.AuraMat.GetRid());
+		v.SquareRid = CreateFieldCanvas(parent, -1, baseIndex + 1, default);
+		v.TimerRid = CreateFieldCanvas(parent, -1, baseIndex + 2, v.TimerMat.GetRid());
 		v.LastTimerValue = b.计时进度;
 		return v;
 	}
@@ -957,11 +1116,12 @@ void fragment() {
 		v.AuraMat = CreateAuraFieldMat(1f, 0f, b.FactionModulate);
 		v.TimerMat = CreateCircleFieldMat(0.8f, 0.92f, 0.05f, 0f);
 		v.GrowthRingMat = CreateGrowthRingFieldMat();
-		v.AuraRid = CreateFieldCanvas(parent, -1, 3000, v.AuraMat.GetRid());
-		v.SquareRid = CreateFieldCanvas(parent, -1, 3001, default);
-		v.TimerRid = CreateFieldCanvas(parent, -1, 3002, v.TimerMat.GetRid());
-		v.GrowthRingRid = CreateFieldCanvas(parent, -1, 3003, v.GrowthRingMat.GetRid());
-		v.ParticleLayerRid = CreateFieldCanvas(parent, -1, 3004, default);
+		int baseIndex = AllocateFieldDrawIndex();
+		v.AuraRid = CreateFieldCanvas(parent, -1, baseIndex, v.AuraMat.GetRid());
+		v.SquareRid = CreateFieldCanvas(parent, -1, baseIndex + 1, default);
+		v.TimerRid = CreateFieldCanvas(parent, -1, baseIndex + 2, v.TimerMat.GetRid());
+		v.GrowthRingRid = CreateFieldCanvas(parent, -1, baseIndex + 3, v.GrowthRingMat.GetRid());
+		v.ParticleLayerRid = CreateFieldCanvas(parent, -1, baseIndex + 4, default);
 
 		if (_fieldParticleMeshRid.IsValid) {
 			Rid p = RenderingServer.ParticlesCreate();
@@ -1104,36 +1264,6 @@ void fragment() {
 		_fieldEntity.Clear();
 	}
 
-	/// <summary>禁地成长导致 Gravity 变化时，创建/更新/销毁对应的 OnePhysics 引力场（等价原 Area2D 引力空间）。</summary>
-	private void UpdateRuinGravity(禁地 b, FieldVisual v) {
-		float want = b.Gravity;
-		if (want == v.LastGravity) return;
-		v.LastGravity = want;
-		if (want < 0f) {
-			// 原 Godot Area2D point 引力：a = g * unit_dist^2 / |v|^2（unit_dist=40，r=60）；在此像素单位世界下
-			// 显式 Strength/Radius 均为世界单位：Strength = g * 1600，Falloff InverseSquare，Center=禁地位置。
-			var def = new FieldDefinition {
-				Kind = FieldKind.Point,
-				Center = new Vector3D(b.Position.X, b.Position.Y, 0f),
-				Strength = want * 1600f,
-				Radius = 60f,
-				Falloff = FieldFalloff.InverseSquare,
-				Softening = 1f,
-				Acceleration = true
-			};
-			if (v.GravityField.IsValid) {
-				Field gf = v.GravityField;
-				gf.Definition = def;
-				v.GravityField = gf;
-			} else {
-				v.GravityField = _physics.AddField(def);
-			}
-		} else if (v.GravityField.IsValid) {
-			v.GravityField.Destroy();
-			v.GravityField = default;
-		}
-	}
-
 	/// <summary>每帧推进场景物件状态并清理已拾取/消失的对象（渲染帧调用，暂停时只做清理）。</summary>
 	private void UpdateFieldObjects(float dt) {
 		_fieldsFrozen = GetTree().Paused || (_main?.地图 is not null && GodotObject.IsInstanceValid(_main.地图) && (_main.地图.ProcessMode == ProcessModeEnum.Disabled || !_main.地图.CanProcess()));
@@ -1149,15 +1279,6 @@ void fragment() {
 			foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
 				Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
 				for (int i = 0; i < comps.Length; i++) comps[i].Obj?.Tick(dt);
-			}
-		}
-		// 禁地引力场创建/更新/销毁（成长可能发生在物理回调中，与 _fieldsFrozen 无关）。
-		foreach (ref var chunk in _ecs.Query(in _ruinQuery)) {
-			Span<RuinComp> comps = chunk.GetUsedSpan<RuinComp>();
-			for (int i = 0; i < comps.Length; i++) {
-				禁地 ruin = comps[i].Obj;
-				if (ruin is null || ruin.Removed || ruin.Depleting) continue;
-				if (ruin.Visual is not null) UpdateRuinGravity(ruin, ruin.Visual);
 			}
 		}
 		// 清理已拾取/消失的场景物件（先收集，查询外销毁实体并释放视觉 RID）。
@@ -1515,6 +1636,8 @@ void fragment() {
 				});
 			}
 		}
+		// 按球 Id 稳定排序：MultiMesh 实例、文本、徽章与提示条的绘制顺序不受 ECS chunk 遍历顺序影响。
+		_visible.Sort(static (a, b) => a.Ball.Id.CompareTo(b.Ball.Id));
 		if (!SkipMulti) {
 			FinishGroup(g0);
 			FinishGroup(g1);
@@ -1535,7 +1658,7 @@ void fragment() {
 				long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
 				if (!SkipBadge && b.BadgeVisible) DrawBadge(g.BadgeRid, b, v.Modulate);
 				long p2 = System.Diagnostics.Stopwatch.GetTimestamp();
-				if (b.HasTips) DrawTips(g.TextRid, b, v.Modulate);
+				if (b.HasTips) DrawTips(g.TipRid, b, v.Modulate);
 				long p3 = System.Diagnostics.Stopwatch.GetTimestamp();
 				_profTextTicks += p1 - p0;
 				_profBadgeTicks += p2 - p1;
@@ -1543,7 +1666,7 @@ void fragment() {
 			} else {
 				if (!SkipText) DrawTexts(g, b, v.Modulate, v.BodyMod);
 				if (!SkipBadge && b.BadgeVisible) DrawBadge(g.BadgeRid, b, v.Modulate);
-				if (b.HasTips) DrawTips(g.TextRid, b, v.Modulate);
+				if (b.HasTips) DrawTips(g.TipRid, b, v.Modulate);
 			}
 		}
 		_statLastTextMs = prof ? _swRender.Elapsed.TotalMilliseconds - tText0 : 0;
@@ -1620,11 +1743,12 @@ void fragment() {
 		if (count > 0) RenderingServer.CanvasItemAddMultimesh(canvasRid, mmRid, default);
 	}
 
-	private Rid EnsureTextRid(ref Rid rid, Rid parentTextRid) {
+	private Rid EnsureTextRid(ref Rid rid, Rid parentTextRid, int drawOrder) {
 		if (!rid.IsValid) {
 			rid = RenderingServer.CanvasItemCreate();
 			RenderingServer.CanvasItemSetParent(rid, parentTextRid);
 			RenderingServer.CanvasItemSetInterpolated(rid, false);
+			RenderingServer.CanvasItemSetDrawIndex(rid, drawOrder);
 			RenderingServer.CanvasItemSetVisible(rid, true);
 		}
 		return rid;
@@ -1637,6 +1761,7 @@ void fragment() {
 			cache = new BallRenderCache();
 			_renderCache[b] = cache;
 		}
+		if (cache.DrawOrder == 0) cache.DrawOrder = ++_nextTextOrder;
 		bool taboo = b.禁忌;
 		int realm = (int)b.境界;
 		int rfs = taboo ? 20 : 16 + realm * 2;
@@ -1644,13 +1769,9 @@ void fragment() {
 		string realmText = b.RealmName;
 		if (string.IsNullOrEmpty(realmText) && taboo) realmText = 设定.禁忌境界名;
 		string ageText = b.AgeText;
-		bool hasText = !string.IsNullOrEmpty(name) || !string.IsNullOrEmpty(realmText) || !string.IsNullOrEmpty(ageText);
+		bool hasName = !string.IsNullOrEmpty(name);
+		bool hasInfo = !string.IsNullOrEmpty(realmText) || !string.IsNullOrEmpty(ageText);
 
-		Rid rid = EnsureTextRid(ref cache.TextRid, g.TextRid);
-		if (cache.TextParentRid != g.TextRid) {
-			if (cache.TextParentRid.IsValid) RenderingServer.CanvasItemSetParent(rid, g.TextRid);
-			cache.TextParentRid = g.TextRid;
-		}
 		bool dirty = cache.NameText != name || cache.RealmText != realmText || cache.RealmFontSize != rfs
 			|| cache.Taboo != taboo || cache.BodyColor != b.BodyColor || cache.AgeText != ageText;
 		if (dirty) {
@@ -1661,42 +1782,89 @@ void fragment() {
 			cache.BodyColor = b.BodyColor;
 			cache.AgeText = ageText;
 		}
-		if (!hasText) {
-			if (cache.HasLastModulate) {
-				cache.HasLastModulate = false;
-				RenderingServer.CanvasItemSetVisible(rid, false);
+		Vector2 pos = b.Position;
+		bool modChanged = cache.LastModulate != modulate;
+		if (modChanged) cache.LastModulate = modulate;
+
+		// 名字层（z=15，父 g.NameRid）：只随 modulate（ball.Modulate）；每球唯一 drawIndex。
+		if (!hasName) {
+			if (cache.HasNameVisible) {
+				cache.HasNameVisible = false;
+				cache.HasNameModulate = false;
+				RenderingServer.CanvasItemSetVisible(cache.NameRid, false);
 			}
-			return;
+		} else {
+			Rid rid = EnsureTextRid(ref cache.NameRid, g.NameRid, cache.DrawOrder);
+			if (cache.NameParentRid != g.NameRid) {
+				if (cache.NameParentRid.IsValid) RenderingServer.CanvasItemSetParent(rid, g.NameRid);
+				RenderingServer.CanvasItemSetDrawIndex(rid, cache.DrawOrder);
+				cache.NameParentRid = g.NameRid;
+				cache.HasNameModulate = false;
+			}
+			if (dirty || !cache.HasNameVisible) {
+				long rb0 = ProfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+				RebuildBallName(rid, _font, name);
+				if (ProfEnabled) { _profRebuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - rb0; _profRebuilds++; }
+			}
+			if (!cache.HasNameVisible) {
+				cache.HasNameVisible = true;
+				RenderingServer.CanvasItemSetVisible(rid, true);
+			}
+			RenderingServer.CanvasItemSetTransform(rid, Translation(pos));
+			if (modChanged || !cache.HasNameModulate) {
+				cache.HasNameModulate = true;
+				RenderingServer.CanvasItemSetModulate(rid, modulate);
+			}
 		}
-		if (dirty || !cache.HasLastModulate) {
-			long rb0 = ProfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-			RebuildBallText(rid, _font, b.BodyColor, name, realmText, rfs, ageText, taboo, realm);
-			if (ProfEnabled) { _profRebuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - rb0; _profRebuilds++; }
-		}
-		if (!cache.HasLastModulate) {
-			cache.HasLastModulate = true;
-			RenderingServer.CanvasItemSetVisible(rid, true);
-		}
-		RenderingServer.CanvasItemSetTransform(rid, Translation(b.Position));
-		if (cache.LastModulate != modulate) {
-			cache.LastModulate = modulate;
-			RenderingServer.CanvasItemSetModulate(rid, modulate);
+
+		// 境界+年龄层（z=4，父 g.InfoRid）：颜色预乘 BodyColor。
+		if (!hasInfo) {
+			if (cache.HasInfoVisible) {
+				cache.HasInfoVisible = false;
+				cache.HasInfoModulate = false;
+				RenderingServer.CanvasItemSetVisible(cache.InfoRid, false);
+			}
+		} else {
+			Rid rid = EnsureTextRid(ref cache.InfoRid, g.InfoRid, cache.DrawOrder);
+			if (cache.InfoParentRid != g.InfoRid) {
+				if (cache.InfoParentRid.IsValid) RenderingServer.CanvasItemSetParent(rid, g.InfoRid);
+				RenderingServer.CanvasItemSetDrawIndex(rid, cache.DrawOrder);
+				cache.InfoParentRid = g.InfoRid;
+				cache.HasInfoModulate = false;
+			}
+			if (dirty || !cache.HasInfoVisible) {
+				long rb0 = ProfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+				RebuildBallInfo(rid, _font, b.BodyColor, realmText, rfs, ageText, taboo, realm);
+				if (ProfEnabled) { _profRebuildTicks += System.Diagnostics.Stopwatch.GetTimestamp() - rb0; _profRebuilds++; }
+			}
+			if (!cache.HasInfoVisible) {
+				cache.HasInfoVisible = true;
+				RenderingServer.CanvasItemSetVisible(rid, true);
+			}
+			RenderingServer.CanvasItemSetTransform(rid, Translation(pos));
+			if (modChanged || !cache.HasInfoModulate) {
+				cache.HasInfoModulate = true;
+				RenderingServer.CanvasItemSetModulate(rid, modulate);
+			}
 		}
 	}
 
-	/// <summary>把名字/境界/年龄三行文字合并到同一 CanvasItem RID；境界与年龄颜色预乘 BodyColor，名字仅随 RID modulate（ball.Modulate）。</summary>
-	private static void RebuildBallText(Rid rid, Font font, Color bc, string name, string realmText, int rfs, string ageText, bool taboo, int realm) {
+	/// <summary>名字（z=15 层，仅随 RID modulate）。</summary>
+	private static void RebuildBallName(Rid rid, Font font, string name) {
 		RenderingServer.CanvasItemClear(rid);
-		if (!string.IsNullOrEmpty(name)) {
-			const int nfs = 25;
-			const float nw = 200f;
-			float asc = font.GetAscent(nfs);
-			float desc = font.GetDescent(nfs);
-			float baseY = (asc - desc) * 0.5f;
-			float x = -nw * 0.5f;
-			font.DrawStringOutline(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, 8, Colors.Black, _jst, _dir, _orient);
-			font.DrawString(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, Colors.White, _jst, _dir, _orient);
-		}
+		const int nfs = 25;
+		const float nw = 200f;
+		float asc = font.GetAscent(nfs);
+		float desc = font.GetDescent(nfs);
+		float baseY = (asc - desc) * 0.5f;
+		float x = -nw * 0.5f;
+		font.DrawStringOutline(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, 8, Colors.Black, _jst, _dir, _orient);
+		font.DrawString(rid, new Vector2(x, baseY), name, HorizontalAlignment.Center, nw, nfs, Colors.White, _jst, _dir, _orient);
+	}
+
+	/// <summary>境界+年龄（z=4 层，颜色预乘 BodyColor）。</summary>
+	private static void RebuildBallInfo(Rid rid, Font font, Color bc, string realmText, int rfs, string ageText, bool taboo, int realm) {
+		RenderingServer.CanvasItemClear(rid);
 		if (!string.IsNullOrEmpty(realmText)) {
 			Color outlineBase = (taboo ? new Color(0.10f, 0.11f, 0.14f) : new Color(realm / 10f, realm / 10f, realm / 10f)) * bc;
 			Color fillBase = (taboo ? new Color(0.90f, 0.92f, 0.96f) : Colors.White) * bc;
@@ -1747,6 +1915,7 @@ void fragment() {
 			rid = RenderingServer.CanvasItemCreate();
 			RenderingServer.CanvasItemSetParent(rid, parentRid);
 			RenderingServer.CanvasItemSetInterpolated(rid, false);
+			RenderingServer.CanvasItemSetDrawIndex(rid, entry.DrawOrder);
 			RenderingServer.CanvasItemSetVisible(rid, true);
 			entry.TextRid = rid;
 			entry.ParentRid = parentRid;
@@ -1943,13 +2112,19 @@ void fragment() {
 		_contactScratch.Clear();
 		_deadScratch.Clear();
 		_ballScratch.Clear();
+		_rosterCache.Clear();
+		_rosterSortScratch.Clear();
+		_rosterVersion++;
+		_rosterCacheVersion = 0;
 		_fieldRemoveScratch.Clear();
 		_fieldEntity.Clear();
 		_deferred.Clear();
 		_deferredScratch.Clear();
 		foreach (var kv in _renderCache) {
-			if (kv.Value.TextRid.IsValid) RenderingServer.FreeRid(kv.Value.TextRid);
+			if (kv.Value.NameRid.IsValid) RenderingServer.FreeRid(kv.Value.NameRid);
+			if (kv.Value.InfoRid.IsValid) RenderingServer.FreeRid(kv.Value.InfoRid);
 		}
+		_nextTextOrder = 0;
 		_renderCache.Clear();
 		_visible.Clear();
 		if (_group0 is not null) FreeGroup(_group0);
@@ -1957,7 +2132,7 @@ void fragment() {
 	}
 
 	private static void FreeGroup(RenderGroup g) {
-		foreach (Rid rid in new[] { g.GlowRid, g.CultRid, g.BodyRid, g.TextRid, g.BadgeRid }) {
+		foreach (Rid rid in new[] { g.GlowRid, g.CultRid, g.InfoRid, g.BodyRid, g.TipRid, g.NameRid, g.BadgeRid }) {
 			if (rid.IsValid) RenderingServer.FreeRid(rid);
 		}
 	}

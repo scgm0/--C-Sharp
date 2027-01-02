@@ -56,7 +56,7 @@ public sealed class 禁地 {
 	/// <summary>原 GPUParticles2D 状态：首次成长（_growth==1）后开始发射，此后每次成长 +2 粒（上限 37）。</summary>
 	internal bool ParticlesEmitting;
 	internal int ParticlesAmount = 5;
-	/// <summary>原 Area2D 引力强度（仅记录，未在 OnePhysics 中模拟）。</summary>
+	/// <summary>原 Area2D 点引力强度；由 BallWorld.ApplyRuinGravity 每物理步按旧 Godot 公式（含 Ball.GravityScale）施加到球。</summary>
 	internal float Gravity = 0f;
 
 	internal int 计时 => _计时;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 
 namespace 球武道.scripts;
@@ -14,6 +15,7 @@ public partial class 资质榜 : VBoxContainer {
 			return top is not null && top.IsAlive && !top.禁忌 ? top : null;
 		}
 	}
+	private readonly List<Ball> _activeScratch = new(256);
 	private readonly string[] _lastTexts = new string[10];
 	private readonly Color[] _lastColors = new Color[10];
 
@@ -35,7 +37,8 @@ public partial class 资质榜 : VBoxContainer {
 
 	/// <summary>更新</summary>
 	public void 更新() {
-		var active = GlData.活跃武者;
+		var active = _activeScratch;
+		BallWorld.CopyActiveBallsTo(active);
 		int activeCount = active.Count;
 		if (activeCount == 0) {
 			// 活跃武者清空时清掉旧榜单，否则残留的旧对象会被当作榜首。

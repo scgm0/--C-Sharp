@@ -36,6 +36,7 @@ public sealed class Ball {
 	private const float TipBadgeGap = 4f;
 	private const int MaxTipsPerDirection = 5;
 
+	private static int _nextTipDrawOrder;
 	private readonly Queue<TipEntry> _tipUpPool = new(8);
 	private readonly Queue<TipEntry> _tipDownPool = new(8);
 	private readonly List<TipEntry> _tipsUp = new(4);
@@ -57,6 +58,8 @@ public sealed class Ball {
 		/// <summary>提示条文本 RID（由 BallWorld 缓存；仅文本变化时重画）。</summary>
 		public Rid TextRid;
 		public Rid ParentRid;
+		/// <summary>提示条在 TipRid 层内的固定绘制序号（新提示取更大值置顶，复刻旧版 MoveToFront）。</summary>
+		public int DrawOrder;
 		public string CachedText = "";
 		public Color CachedModulate = new(-1f, -1f, -1f, -1f);
 	}
@@ -82,6 +85,8 @@ public sealed class Ball {
 	public BallStage Stage = BallStage.World;
 	public Vector2 Position;
 	public Vector2 Velocity;
+	/// <summary>上一物理步的碰撞前速度（复现原 Godot 按 body 逐个同步时先回调者看到的对方旧速度）。</summary>
+	public Vector2 PreStepVelocity;
 	public Color Modulate = Colors.White;
 	public bool Visible = true;
 	public bool Freeze;
@@ -381,15 +386,20 @@ public sealed class Ball {
 
 	private bool IsCombatReady => !已死 && IsAlive;
 
-	/// <summary>由 BallWorld 在 OnePhysics 碰撞事件同步阶段调用（替代原 Godot BodyEntered）。</summary>
-	public void OnBallEntered(Ball 敌人) {
+	/// <summary>
+	/// 由 BallWorld 在 OnePhysics 碰撞事件同步阶段调用（替代原 Godot BodyEntered）。
+	/// useEnemyPreStepVelocity：原 Godot 按体逐个同步状态并发 BodyEntered，先收到回调的一方（自身速度已更新）看到对方的仍是碰撞前速度；
+	/// 这会让先回调方常因敌方速度偏大而不攻击，从而复现有概率双方都不攻击/仅后回调方秒杀对方的现象。
+	/// </summary>
+	public void OnBallEntered(Ball 敌人, bool useEnemyPreStepVelocity = false) {
 		if (!IsCombatReady || 敌人 is null || !敌人.IsCombatReady) return;
 		if (身份 == 敌人.身份 && 身份 != 设定.禁忌阵营) {
 			if (!GlData.DuelActive) FriendlyEncounter(敌人);
 			return;
 		}
 		var 速度 = LinearVelocity.Length() * (1.0 + Mass * 0.2);
-		var 敌速 = 敌人.LinearVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
+		Vector2 enemyVelocity = useEnemyPreStepVelocity ? 敌人.PreStepVelocity : 敌人.LinearVelocity;
+		var 敌速 = enemyVelocity.Length() * (1.0 + 敌人.Mass * 0.2);
 		if (速度 > 敌速) {
 			HitFeedback(敌人);
 			发动攻击(敌人);
@@ -496,6 +506,7 @@ public sealed class Ball {
 		if (_born) return;
 		_born = true;
 		GlData.RegisterBall(this);
+		BallWorld.MarkActive(this);
 		PlayGlowPulse();
 		VisualFx.Spawn(Position, BodyColor);
 	}
@@ -637,6 +648,7 @@ public sealed class Ball {
 		已死 = true;
 		AnnouncementRegistry.MarkDead(Id, Generation, Position);
 		GlData.UnregisterBall(this);
+		BallWorld.ForgetBall(this);
 		ClearPendingTips();
 		Visible = false;
 		BadgeVisible = false;
@@ -872,6 +884,7 @@ public sealed class Ball {
 		entry.LastText = "";
 		UpdateTipText(entry, true);
 		entry.CurrentY = entry.TargetY = GetTipBaseY(loss);
+		entry.DrawOrder = ++_nextTipDrawOrder;
 		tips.Insert(0, entry);
 		if (tips.Count > MaxTipsPerDirection) {
 			TipEntry oldest = tips[^1];

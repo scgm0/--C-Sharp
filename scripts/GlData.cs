@@ -95,9 +95,6 @@ public partial class GlData : Node {
 		get => Instance._tip;
 	}
 
-	/// <summary>当前存活的武者，按出生顺序排列（用于高频遍历与榜单排序）。</summary>
-	public static List<Ball> 活跃武者 { get; } = [with(capacity: 256)];
-
 	public static readonly Dictionary<设定.境界, bool> 境界组 = new(12);
 
 	/// <summary>当前对局年份（0=尚未过年；供同阵营切磋/指导的年度节流使用）。</summary>
@@ -179,7 +176,7 @@ public partial class GlData : Node {
 	/// <summary>重新开始时清空整局状态（静态字段不会随场景切换自动重置）。</summary>
 	public static void ResetSession() {
 		境界组.Clear();
-		活跃武者.Clear();
+		BallWorld.ClearRoster();
 		BallsById.Clear();
 		_nextBallId = 0;
 		AnnouncementRegistry.Clear();
@@ -208,12 +205,10 @@ public partial class GlData : Node {
 		if (ball is null) return;
 		if (ball.Id == 0) ball.Id = ++_nextBallId;
 		BallsById[ball.Id] = ball;
-		if (!活跃武者.Contains(ball)) 活跃武者.Add(ball);
 	}
 
 	public static void UnregisterBall(Ball ball) {
 		if (ball is null) return;
-		活跃武者.Remove(ball);
 		if (ball.Id != 0 && BallsById.TryGetValue(ball.Id, out var mapped) && ReferenceEquals(mapped, ball)) {
 			BallsById.Remove(ball.Id);
 		}
