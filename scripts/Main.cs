@@ -551,10 +551,7 @@ public partial class Main : Node2D {
 			}
 		}
 
-		境界榜.更新();
-		杀戮榜.更新();
-		资质榜.更新();
-		RefreshSpecialBadges();
+		RefreshRankings(force: false);
 
 		年月.Text = $"{年}年{月}月";
 		if (_yearProgressFill is not null) {
@@ -563,18 +560,25 @@ public partial class Main : Node2D {
 		}
 	}
 
+	private void RefreshRankings(bool force) {
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
+		// 三榜共用同一份活跃名单快照，避免每榜各拷贝一次。
+		bool realmChanged = 境界榜.更新(balls);
+		bool killChanged = 杀戮榜.更新(balls);
+		bool aptitudeChanged = 资质榜.更新(balls);
+		if (force || realmChanged || killChanged || aptitudeChanged) RefreshSpecialBadges();
+	}
+
 	private void RefreshSpecialBadges() {
-		var realmTop = 境界榜.榜首;
-		var killTop = 杀戮榜.榜首;
-		var aptitudeTop = 资质榜.榜首;
 		var balls = _activeScratch;
 		BallWorld.CopyActiveBallsTo(balls);
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
 			int mask = 0;
-			if (ReferenceEquals(ball, realmTop)) mask |= BallBadge.RealmLeaderBit;
-			if (ReferenceEquals(ball, killTop)) mask |= BallBadge.KillLeaderBit;
-			if (ReferenceEquals(ball, aptitudeTop)) mask |= BallBadge.AptitudeLeaderBit;
+			if (境界榜.IsLeader(ball)) mask |= BallBadge.RealmLeaderBit;
+			if (杀戮榜.IsLeader(ball)) mask |= BallBadge.KillLeaderBit;
+			if (资质榜.IsLeader(ball)) mask |= BallBadge.AptitudeLeaderBit;
 			ball.SetLeaderBadges(mask);
 		}
 	}
@@ -588,6 +592,8 @@ public partial class Main : Node2D {
 		if (_ending) return;
 		_ending = true;
 		_timerNode.Stop();
+		// 冻结前强制刷新一次榜单与榜首徽章，避免最后 0.05s 内的击杀/死亡未反映到展示阶段。
+		RefreshRankings(force: true);
 		_logs.Clear();
 		_logCooldown = 0;
 		_announcementQueue.Clear();

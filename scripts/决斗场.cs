@@ -651,17 +651,8 @@ public partial class 决斗场 : Node2D {
 	}
 
 	// 比较器约定：返回负数者优先（更优）。并列按花名册顺序保持稳定。
-	private static int CompareRealm(Ball a, Ball b) {
-		int c = ((int)b.境界).CompareTo((int)a.境界);
-		if (c != 0) return c;
-		double ra = a.修为上限 > 0 ? a.修为 / a.修为上限 : 0.0;
-		double rb = b.修为上限 > 0 ? b.修为 / b.修为上限 : 0.0;
-		c = rb.CompareTo(ra);
-		if (c != 0) return c;
-		c = b.累计修为.CompareTo(a.累计修为);
-		if (c != 0) return c;
-		return b.修为.CompareTo(a.修为);
-	}
+	// 与境界榜共用同一境界比较器，避免两处口径漂移。
+	private static int CompareRealm(Ball a, Ball b) => 排行榜比较.CompareRealm(a, b);
 
 	private static int CompareAttack(Ball a, Ball b) {
 		int c = b.攻击.CompareTo(a.攻击);

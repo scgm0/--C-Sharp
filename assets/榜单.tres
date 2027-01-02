@@ -1,7 +1,7 @@
 [gd_resource type="LabelSettings" load_steps=1 format=3 uid="uid://t6gs2dhkqdxe"]
 
 [resource]
-font_size = 22
+font_size = 18
 outline_size = 4
 outline_color = Color(0, 0, 0, 0.85)
 shadow_size = 2
