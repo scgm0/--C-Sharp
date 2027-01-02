@@ -10,6 +10,7 @@ public partial class Main : Node2D {
 	private static readonly StringName BlinkName = "闪烁";
 	private const double LogInterval = 0.05;
 	private readonly Queue<string> _logs = new(64);
+	private readonly List<Ball> _activeScratch = new(256);
 	private bool _logHasEntry;
 	private double _logCooldown;
 	private readonly List<AnnouncementData> _announcementQueue = new(8);
@@ -88,6 +89,7 @@ public partial class Main : Node2D {
 	public static Main Instance { get; private set; }
 
 	[Export] public int 限时 = 100;
+	private static readonly int DuelTestYears = int.TryParse(System.Environment.GetEnvironmentVariable("GDFF_DUEL_YEARS"), out int dy) ? dy : 0;
 
 	public CanvasGroup 地图;
 	public RigidBody2D 红出生点;
@@ -109,6 +111,7 @@ public partial class Main : Node2D {
 	}
 
 	public override void _Ready() {
+		if (DuelTestYears > 0) 限时 = DuelTestYears;
 		_sceneTree = GetTree();
 		_sceneTree.Paused = false;
 		_ending = false;
@@ -141,7 +144,6 @@ public partial class Main : Node2D {
 		_introRect = GetNode<ColorRect>("CanvasLayer2/ColorRect");
 		_introLabel = _introRect.GetNode<Label>("Label");
 		_opportunityPoint = GetNode<RigidBody2D>("%机缘点");
-		_opportunityPoint.BodyEntered += OnOpportunityPointBodyEntered;
 		_transitionDim = GetNodeOrNull<ColorRect>("%TransitionDim");
 		_transitionTitle = GetNodeOrNull<Label>("%TransitionTitle");
 		_transitionSubtitle = GetNodeOrNull<Label>("%TransitionSubtitle");
@@ -168,6 +170,13 @@ public partial class Main : Node2D {
 			ZIndex = 12
 		};
 		AddChild(_announcementMarkers);
+		var ballWorldHost = new BallWorldHost {
+			Name = "BallWorld",
+			ProcessPriority = 100,
+			ProcessMode = ProcessModeEnum.Always
+		};
+		AddChild(ballWorldHost);
+		BallWorld.Init(ballWorldHost, this, _opportunityPoint, _gameplayRoot);
 		SetupFocusCamera();
 
 		ConfigureIntroLabel();
@@ -179,6 +188,7 @@ public partial class Main : Node2D {
 
 	public override void _ExitTree() {
 		ReleaseSpecialTimePause();
+		BallWorld.Shutdown();
 		VisualFx.Shutdown();
 		_announcementMarkers?.Clear();
 		GlData.Instance?.Log -= OnSingletonsOnLog;
@@ -188,9 +198,6 @@ public partial class Main : Node2D {
 		if (_duelField is not null && GodotObject.IsInstanceValid(_duelField)) {
 			_duelField.ArenaEntered -= OnDuelArenaEntered;
 			_duelField.ShowcaseFinished -= OnDuelShowcaseFinished;
-		}
-		if (_opportunityPoint is not null && GodotObject.IsInstanceValid(_opportunityPoint)) {
-			_opportunityPoint.BodyEntered -= OnOpportunityPointBodyEntered;
 		}
 		if (ReferenceEquals(Instance, this)) Instance = null;
 	}
@@ -287,14 +294,15 @@ public partial class Main : Node2D {
 	}
 
 	private void UpdateBallFocus() {
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		bool hasAnnouncement = _currentAnnouncement is not null && _currentAnnouncement.Subjects.Count > 0;
 		var subjects = hasAnnouncement ? _currentAnnouncement.Subjects : null;
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
 			bool isTarget = false;
 			if (hasAnnouncement) {
-				ulong instanceId = ball.GetInstanceId();
+				ulong instanceId = ball.Id;
 				int generation = ball.Generation;
 				for (int j = 0; j < subjects.Count; j++) {
 					var subject = subjects[j];
@@ -308,29 +316,8 @@ public partial class Main : Node2D {
 		}
 
 		// 传承/禁地与出生地也参与公告压暗；公告指向的传承/禁地本身保持高亮。
-		var children = 地图.GetChildren();
-		for (int i = 0; i < children.Count; i++) {
-			Node child = children[i];
-			if (child is not (传承 or 禁地)) {
-				// 机缘资源同样参与公告压暗（机缘不是公告目标，公告期间统一变暗）。
-				if (child is 机缘 opp) opp.SetAnnouncementDim(hasAnnouncement);
-				continue;
-			}
-			bool isTarget = false;
-			if (hasAnnouncement) {
-				ulong instanceId = child.GetInstanceId();
-				for (int j = 0; j < subjects.Count; j++) {
-					var subject = subjects[j];
-					if (subject.IsBuilding && subject.InstanceId == instanceId) {
-						isTarget = true;
-						break;
-					}
-				}
-			}
-			bool dim = hasAnnouncement && !isTarget;
-			if (child is 传承 inheritance) inheritance.SetAnnouncementDim(dim);
-			else if (child is 禁地 ruin) ruin.SetAnnouncementDim(dim);
-		}
+		// 场景物件已去节点化，统一由 BallWorld 宿主按稳定 id 处理压暗。
+		BallWorld.SetFieldAnnouncementDim(hasAnnouncement, subjects);
 		SetSpawnPointsDim(hasAnnouncement);
 	}
 
@@ -373,8 +360,8 @@ public partial class Main : Node2D {
 		if (active) {
 			var subjects = _currentAnnouncement.Subjects;
 			if (subjects.Count > 0) {
-				AnnouncementRegistry.Resolve(subjects[0], out Node2D liveNode, out Vector2 position, out bool _);
-				Vector2 focus = liveNode is not null ? liveNode.GlobalPosition : position;
+				AnnouncementRegistry.Resolve(subjects[0], out Ball liveBall, out Node2D liveNode, out Vector2 position, out bool _);
+				Vector2 focus = liveNode is not null ? liveNode.GlobalPosition : (liveBall is not null ? liveBall.Position : position);
 				goalZoom = FocusZoom;
 				Vector2 half = new Vector2(ArenaSize.X * 0.5f / goalZoom, ArenaSize.Y * 0.5f / goalZoom);
 				goalPosition = new Vector2(
@@ -421,10 +408,7 @@ public partial class Main : Node2D {
 	}
 
 	private void SpawnBall(string identity, Vector2 pos) {
-		var ball = 出生(identity, pos);
-		if (ball.GetParent() is null) {
-			地图.AddChild(ball);
-		}
+		出生(identity, pos);
 	}
 
 	public override void _PhysicsProcess(double delta) {
@@ -538,7 +522,8 @@ public partial class Main : Node2D {
 
 	private void _OnTimerTimeout() {
 		月 += 1;
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		int count = balls.Count;
 		for (int i = 0; i < count; i++) {
 			balls[i].过月();
@@ -548,10 +533,12 @@ public partial class Main : Node2D {
 			月 = 1;
 			年 += 1;
 			GlData.当前年 = 年;
-			for (int i = 0; i < balls.Count; ) {
+			// 快照遍历（复刻原 List 边遍历边删除的语义：过年后死亡/移除者跳过，其余逐一处理）。
+			BallWorld.CopyActiveBallsTo(balls);
+			for (int i = 0; i < balls.Count; i++) {
 				var ball = balls[i];
+				if (ball is null || !ball.IsAlive) continue;
 				ball.过年();
-				if (i < balls.Count && ReferenceEquals(balls[i], ball)) i++;
 			}
 
 			if (年 > 限时) {
@@ -580,7 +567,8 @@ public partial class Main : Node2D {
 		var realmTop = 境界榜.榜首;
 		var killTop = 杀戮榜.榜首;
 		var aptitudeTop = 资质榜.榜首;
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
 			int mask = 0;
@@ -740,10 +728,11 @@ public partial class Main : Node2D {
 
 	/// <summary>年满转场开始时冻结大世界：停止球运动与地图动画，避免黑幕淡入期间世界继续变化。</summary>
 	private void FreezeWorldForTransition() {
-		var balls = GlData.活跃武者;
+		var balls = _activeScratch;
+		BallWorld.CopyActiveBallsTo(balls);
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			ball.Freeze = true;
 			ball.Sleeping = true;
 			ball.LinearVelocity = Vector2.Zero;
@@ -765,9 +754,9 @@ public partial class Main : Node2D {
 	/// 与回复 2% 生命；同一自然年内（按公历年月）仅第一名小球可获得，之后该年不再馈赠，次年重新开放。
 	/// 禁忌之球无法触发或获得此馈赠。
 	/// </summary>
-	private void OnOpportunityPointBodyEntered(Node body) {
-		if (_ending || body is not Ball ball) return;
-		if (!GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.IsInsideTree() || ball.禁忌) return;
+	public void OnOpportunityPointBallEntered(Ball ball) {
+		if (_ending || ball is null) return;
+		if (!ball.IsAlive || ball.禁忌) return;
 		if (_opportunityGiftYear == 年) return;
 		_opportunityGiftYear = 年;
 
@@ -797,19 +786,21 @@ public partial class Main : Node2D {
 
 	/// <summary>在指定位置生成由禁地圆满化形而来的灰色禁忌之球（归入「无」阵营，无寿命/修为，境界显示「禁忌」）。</summary>
 	public static Ball SpawnTaboo(Vector2 pos, 设定.属性值 inherit, string name = null) {
-		// 先配置禁忌态，再入树/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
-		Ball ball = GlData.Ball.Instantiate<Ball>();
+		// 先配置禁忌态，再加入世界/播出生特效，确保首帧即为灰色禁忌球而非「无」阵营普通球。
 		string newName = string.IsNullOrEmpty(name) ? GlData.GetGenerateRandomChineseCharacter() : name;
-		ball.GlobalPosition = pos;
-		ball.LinearVelocity = RandomSpawnVelocity();
-		ball.名字 = newName;
-		ball.身份 = 设定.禁忌阵营;
+		Ball ball = new Ball {
+			名字 = newName,
+			身份 = 设定.禁忌阵营,
+			Position = pos,
+			Velocity = RandomSpawnVelocity()
+		};
 		ball.境界 = 设定.境界.武徒;
 		ball.年龄 = 0;
-		ball.AddToGroup(设定.禁忌阵营);
 		ball.ConfigureTaboo(inherit);
-		ball.Ready += ball.出生;
-		ball.Ready += ball.ApplyTabooAfterReady;
+		ball.InitVisual();
+		BallWorld.AddBall(ball);
+		ball.出生();
+		ball.ApplyTabooAfterReady();
 		return ball;
 	}
 
@@ -853,7 +844,8 @@ public partial class Main : Node2D {
 		currentYear = 0.0;
 		var main = Instance;
 		if (main is not null && GodotObject.IsInstanceValid(main)) currentYear = main.年;
-		var balls = GlData.活跃武者;
+		var balls = main is not null && GodotObject.IsInstanceValid(main) ? main._activeScratch : new List<Ball>(256);
+		BallWorld.CopyActiveBallsTo(balls);
 		int count = 0;
 		for (int i = 0; i < balls.Count; i++) {
 			var ball = balls[i];
@@ -882,11 +874,7 @@ public partial class Main : Node2D {
 	}
 
 	private void spawnOpportunityResource(Vector2 worldPos, double 灵机, double 慧根, double 续命, double 凝脉, double 攻击, bool isPercent) {
-		var node = GlData.Opportunity.Instantiate<机缘>();
-		node.Setup(灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
-		node.GlobalPosition = worldPos;
-		地图.AddChild(node);
-		node.ResetPhysicsInterpolation();
+		BallWorld.SpawnOpportunity(worldPos, 灵机, 慧根, 续命, 凝脉, 攻击, isPercent);
 		_opportunityZone?.RecordOpportunity();
 		Color pickupColor = isPercent ? OpportunityZone.RainbowColor((float)(Time.GetTicksMsec() / 1000.0)) : Colors.White;
 		VisualFx.Pickup(worldPos, pickupColor);
@@ -906,16 +894,18 @@ public partial class Main : Node2D {
 	}
 
 	public static Ball 出生(string 身份, Vector2 pos) {
-		Ball ball = GlData.Ball.Instantiate<Ball>();
 		string newName = GlData.GetGenerateRandomChineseCharacter();
-		ball.GlobalPosition = pos;
-		ball.LinearVelocity = RandomSpawnVelocity();
-		ball.名字 = newName;
-		ball.身份 = 身份;
+		Ball ball = new Ball {
+			名字 = newName,
+			身份 = 身份,
+			Position = pos,
+			Velocity = RandomSpawnVelocity()
+		};
 		ball.境界 = 设定.境界.武徒;
 		ball.年龄 = 0;
-		ball.AddToGroup(身份);
-		ball.Ready += ball.出生;
+		ball.InitVisual();
+		BallWorld.AddBall(ball);
+		ball.出生();
 		return ball;
 	}
 

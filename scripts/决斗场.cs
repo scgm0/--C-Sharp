@@ -205,7 +205,9 @@ public partial class 决斗场 : Node2D {
 		_lastStatus = "";
 
 		var roles = new Dictionary<Ball, string>();
-		var roster = SelectRosterWithRoles(GlData.活跃武者, roles);
+		var activeBalls = new List<Ball>(256);
+		BallWorld.CopyActiveBallsTo(activeBalls);
+		var roster = SelectRosterWithRoles(activeBalls, roles);
 		_entryRoles.Clear();
 		for (int i = 0; i < roster.Count; i++) {
 			_entryRoles.Add(roles.TryGetValue(roster[i], out var role) ? role : "入场");
@@ -216,17 +218,17 @@ public partial class 决斗场 : Node2D {
 		if (deferBattle) {
 			for (int i = 0; i < roster.Count; i++) {
 				var ball = roster[i];
-				if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.GetParent() != map) continue;
+				if (ball is null || !ball.IsAlive || ball.Stage != BallStage.World) continue;
 				originalPositions[ball] = ball.GlobalPosition;
 			}
 		}
 
-		// 先把参战球从地图取出（触发 _ExitTree：UnregisterBall / 清空提示池）。
+		// 参战球从大世界移入决斗场阶段（无节点，仅切换阶段标记）。
 		for (int i = 0; i < roster.Count; i++) {
 			var ball = roster[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.GetParent() != map) continue;
+			if (ball is null || !ball.IsAlive || ball.Stage != BallStage.World) continue;
 			ball.SetAnnouncementDim(false);
-			map.RemoveChild(ball);
+			ball.Stage = deferBattle ? BallStage.Showcase : BallStage.Duel;
 			_fighters.Add(ball);
 		}
 
@@ -236,6 +238,8 @@ public partial class 决斗场 : Node2D {
 				gameplayRoot.GetParent()?.RemoveChild(gameplayRoot);
 				gameplayRoot.QueueFree();
 			}
+			BallWorld.DestroyNonFighters(_fighters);
+			BallWorld.ClearFieldObjects();
 			_worldRoot = null;
 			_arenaVisible = true;
 		} else {
@@ -244,15 +248,13 @@ public partial class 决斗场 : Node2D {
 			_arenaVisible = false;
 		}
 
-		// 参战球加入决斗场并重新登记为活跃武者。
+		// 参战球加入决斗场并重新登记到花名册末尾。
 		// 标题亮名展示阶段（deferBattle）先放进高于 TransitionLayer 的 ShowcaseLayer，避免被标题暗幕压暗；
 		// 入阵后由 EnterArena 移回决斗场世界节点，正常参与物理与渲染。
-		Node setupParent = deferBattle && _showcaseLayer is not null ? _showcaseLayer : this;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			setupParent.AddChild(ball);
-			GlData.活跃武者.Remove(ball);
 			GlData.RegisterBall(ball);
+			BallWorld.MoveToRosterEnd(ball);
 		}
 		if (deferBattle) {
 			for (int i = 0; i < _fighters.Count; i++) _fighters[i].HideLeaderBadges();
@@ -281,6 +283,9 @@ public partial class 决斗场 : Node2D {
 			_worldRoot.GetParent()?.RemoveChild(_worldRoot);
 			_worldRoot.QueueFree();
 		}
+		BallWorld.DestroyNonFighters(_fighters);
+		BallWorld.DestroyWorldWalls();
+		BallWorld.ClearFieldObjects();
 		_worldRoot = null;
 		if (_titleLabel is not null) _titleLabel.Visible = true;
 		if (_statusLabel is not null) _statusLabel.Visible = true;
@@ -294,15 +299,13 @@ public partial class 决斗场 : Node2D {
 	private void MoveFightersToWorld() {
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.GetParent() != _showcaseLayer) continue;
+			if (ball is null || !ball.IsAlive || ball.Stage != BallStage.Showcase) continue;
 			Vector2 worldPos = ball.GlobalPosition;
 			Vector2 velocity = ball.LinearVelocity;
 			bool frozen = ball.Freeze;
-			_showcaseLayer.RemoveChild(ball);
-			AddChild(ball);
-			// RemoveChild 会触发 Ball._ExitTree 注销该球，回到决斗场世界后重新登记为活跃武者。
-			GlData.活跃武者.Remove(ball);
+			ball.Stage = BallStage.Duel;
 			GlData.RegisterBall(ball);
+			BallWorld.MoveToRosterEnd(ball);
 			ball.GlobalPosition = worldPos;
 			ball.LinearVelocity = velocity;
 			ball.Freeze = frozen;
@@ -328,7 +331,7 @@ public partial class 决斗场 : Node2D {
 		ResetEntryFlags(showcase: true);
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			if (i < _entryStarts.Count) {
 				ball.GlobalPosition = _entryStarts[i];
 				ball.ResetPhysicsInterpolation();
@@ -356,7 +359,7 @@ public partial class 决斗场 : Node2D {
 		bool allDone = true;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			float delay = i * ShowcaseDelayStep;
 			float duration = ShowcaseFlyDuration + (i % 3) * 0.04f;
 			float local = _entryElapsed - delay;
@@ -427,7 +430,7 @@ public partial class 决斗场 : Node2D {
 		bool allDone = true;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			float delay = i * ArenaFlyDelayStep;
 			float duration = ArenaFlyDuration + (i % 3) * 0.03f;
 			float local = _entryElapsed - delay;
@@ -476,7 +479,7 @@ public partial class 决斗场 : Node2D {
 		if (_entryTrailTimers[index] > 0f) return;
 		_entryTrailTimers[index] = EntryTrailInterval;
 		var ball = _fighters[index];
-		if (ball is null || !GodotObject.IsInstanceValid(ball)) return;
+		if (ball is null || !ball.IsAlive) return;
 		VisualFx.Friendly(pos, ball.BodyColor, false);
 	}
 
@@ -497,8 +500,8 @@ public partial class 决斗场 : Node2D {
 		int cols = Mathf.CeilToInt(n / (float)rows);
 		float spacing = cols > 1 ? Mathf.Min(240f, 1700f / (cols - 1)) : 240f;
 		float startX = CenterX - spacing * (cols - 1) * 0.5f;
-		float[] rowBallY = rows == 1 ? [400f] : rows == 2 ? [260f, 520f] : [220f, 460f, 700f];
-		Vector2 cardSize = new(186f, 112f);
+		float[] rowBallY = rows == 1 ? [370f] : rows == 2 ? [220f, 500f] : [160f, 450f, 740f];
+		Vector2 cardSize = new(186f, 160f);
 		for (int i = 0; i < n; i++) {
 			int row = i / cols;
 			int col = i % cols;
@@ -515,7 +518,7 @@ public partial class 决斗场 : Node2D {
 			card.Name = $"Card{i}";
 			card.Visible = false;
 			card.Modulate = new Color(1f, 1f, 1f, 0f);
-			card.Position = new Vector2(bx - cardSize.X * 0.5f, by + 58f);
+			card.Position = new Vector2(bx - cardSize.X * 0.5f, by + 58f); // 球的下方：球心 + 58（年龄行下方）
 			card.Size = cardSize;
 			_showcaseHost.AddChild(card);
 			_showcaseCards.Add(card);
@@ -526,7 +529,7 @@ public partial class 决斗场 : Node2D {
 			_showcaseCardRoles.Add(roleLabel);
 			_showcaseCardNames.Add(nameLabel);
 			_showcaseCardStats.Add(statsLabel);
-			if (ball is null || !GodotObject.IsInstanceValid(ball)) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			string realm = ball.禁忌 ? 设定.禁忌境界名 : ball.RealmName;
 			string role = i < _entryRoles.Count ? _entryRoles[i] : "入场";
 			if (roleLabel is not null) {
@@ -566,7 +569,7 @@ public partial class 决斗场 : Node2D {
 	private void FinishEntryImmediate() {
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			if (i < _entryTargets.Count) {
 				ball.GlobalPosition = _entryTargets[i];
 				ball.ResetPhysicsInterpolation();
@@ -592,7 +595,7 @@ public partial class 决斗场 : Node2D {
 		SetFeedVisible(true);
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			ball.Freeze = false;
 			ball.Sleeping = false;
 			ball.LinearVelocity = i < _spawnVelocities.Count ? _spawnVelocities[i] : Vector2.Zero;
@@ -613,7 +616,7 @@ public partial class 决斗场 : Node2D {
 			var pool = new List<Ball>(4);
 			for (int i = 0; i < active.Count; i++) {
 				var ball = active[i];
-				if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.禁忌 || ball.身份 != faction || !ball.IsInsideTree()) continue;
+				if (ball is null || !ball.IsAlive || ball.禁忌 || ball.身份 != faction) continue;
 				pool.Add(ball);
 			}
 			if (pool.Count == 0) continue;
@@ -623,7 +626,7 @@ public partial class 决斗场 : Node2D {
 		}
 		for (int i = 0; i < active.Count; i++) {
 			var ball = active[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || !ball.禁忌 || !ball.IsInsideTree()) continue;
+			if (ball is null || !ball.IsAlive || !ball.禁忌) continue;
 			if (picked.Add(ball)) {
 				roster.Add(ball);
 				if (roles is not null) roles[ball] = $"{设定.禁忌境界名}入场";
@@ -647,7 +650,7 @@ public partial class 决斗场 : Node2D {
 		}
 	}
 
-	// 比较器约定：返回负数者优先（更优）。并列按活跃武者顺序保持稳定。
+	// 比较器约定：返回负数者优先（更优）。并列按花名册顺序保持稳定。
 	private static int CompareRealm(Ball a, Ball b) {
 		int c = ((int)b.境界).CompareTo((int)a.境界);
 		if (c != 0) return c;
@@ -771,6 +774,7 @@ public partial class 决斗场 : Node2D {
 		SetWall(1, new Vector2(r + th * 0.5f, cy), new Vector2(th, _bounds.Size.Y + th * 2f));
 		SetWall(2, new Vector2(cx, t - th * 0.5f), new Vector2(_bounds.Size.X + th * 2f, th));
 		SetWall(3, new Vector2(cx, b + th * 0.5f), new Vector2(_bounds.Size.X + th * 2f, th));
+		if (BallWorld.Host is not null) BallWorld.SetDuelBounds(_bounds);
 		if (_arenaVisible) GlData.DuelBounds = _bounds;
 		QueueRedraw();
 	}
@@ -919,7 +923,7 @@ public partial class 决斗场 : Node2D {
 		Vector2 center = new(CenterX, CenterY);
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion() || ball.Freeze) continue;
+			if (ball is null || !ball.IsAlive || ball.Freeze) continue;
 			Vector2 p = ball.GlobalPosition;
 			if (p.X >= escapeLeft && p.X <= escapeRight && p.Y >= escapeTop && p.Y <= escapeBottom) continue;
 			p.X = Mathf.Clamp(p.X, left, right);
@@ -937,7 +941,7 @@ public partial class 决斗场 : Node2D {
 		const float maxSpeed = 900f;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion() || ball.Freeze) continue;
+			if (ball is null || !ball.IsAlive || ball.Freeze) continue;
 			Vector2 v = ball.LinearVelocity;
 			float sp = v.Length();
 			if (sp > maxSpeed) ball.LinearVelocity = v * (maxSpeed / sp);
@@ -952,7 +956,7 @@ public partial class 决斗场 : Node2D {
 		bool multiFaction = false;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			aliveTotal++;
 			if (ball.禁忌) {
 				aliveTaboo++;
@@ -985,7 +989,7 @@ public partial class 决斗场 : Node2D {
 		var survivors = new List<Ball>(_fighters.Count);
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			ball.Freeze = true;
 			ball.Sleeping = true;
 			ball.LinearVelocity = Vector2.Zero;
@@ -1051,7 +1055,7 @@ public partial class 决斗场 : Node2D {
 		int red = 0, yellow = 0, blue = 0, green = 0, taboo = 0;
 		for (int i = 0; i < _fighters.Count; i++) {
 			var ball = _fighters[i];
-			if (ball is null || !GodotObject.IsInstanceValid(ball) || ball.已死 || ball.IsQueuedForDeletion()) continue;
+			if (ball is null || !ball.IsAlive) continue;
 			if (ball.禁忌) {
 				taboo++;
 				continue;

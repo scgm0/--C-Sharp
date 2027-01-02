@@ -82,9 +82,6 @@ public partial class GlData : Node {
 	private PackedScene _ball;
 	private PackedScene _particles;
 	private PackedScene _tip;
-	private PackedScene _inherited;
-	private PackedScene _ruin;
-	private PackedScene _opportunity;
 
 	public static PackedScene Ball {
 		get => Instance._ball;
@@ -97,21 +94,6 @@ public partial class GlData : Node {
 	public static PackedScene Tip {
 		get => Instance._tip;
 	}
-
-	public static PackedScene Opportunity {
-		get => Instance._opportunity;
-	}
-
-	public static PackedScene Inherited {
-		get => Instance._inherited;
-	}
-
-	public static PackedScene Ruin {
-		get => Instance._ruin;
-	}
-
-	/// <summary>当前存活的武者，按出生顺序排列（用于高频遍历与榜单排序）。</summary>
-	public static List<Ball> 活跃武者 { get; } = [with(capacity: 256)];
 
 	public static readonly Dictionary<设定.境界, bool> 境界组 = new(12);
 
@@ -162,9 +144,6 @@ public partial class GlData : Node {
 		_ball = GD.Load<PackedScene>("res://scenes/ball.tscn");
 		_particles = GD.Load<PackedScene>("res://scenes/particles.tscn");
 		_tip = GD.Load<PackedScene>("res://scenes/tip.tscn");
-		_inherited = GD.Load<PackedScene>("res://scenes/传承.tscn");
-		_ruin = GD.Load<PackedScene>("res://scenes/禁地.tscn");
-		_opportunity = GD.Load<PackedScene>("res://scenes/机缘.tscn");
 		if (OS.HasFeature("movie")) {
 			DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
 		}
@@ -197,7 +176,9 @@ public partial class GlData : Node {
 	/// <summary>重新开始时清空整局状态（静态字段不会随场景切换自动重置）。</summary>
 	public static void ResetSession() {
 		境界组.Clear();
-		活跃武者.Clear();
+		BallWorld.ClearRoster();
+		BallsById.Clear();
+		_nextBallId = 0;
 		AnnouncementRegistry.Clear();
 		Main.SpecialTimePauseActive = false;
 		DuelActive = false;
@@ -217,12 +198,24 @@ public partial class GlData : Node {
 		TabooDied?.Invoke(legacy);
 	}
 
+	private static readonly Dictionary<ulong, Ball> BallsById = new(256);
+	private static ulong _nextBallId;
+
 	public static void RegisterBall(Ball ball) {
-		活跃武者.Add(ball);
+		if (ball is null) return;
+		if (ball.Id == 0) ball.Id = ++_nextBallId;
+		BallsById[ball.Id] = ball;
 	}
 
 	public static void UnregisterBall(Ball ball) {
-		活跃武者.Remove(ball);
+		if (ball is null) return;
+		if (ball.Id != 0 && BallsById.TryGetValue(ball.Id, out var mapped) && ReferenceEquals(mapped, ball)) {
+			BallsById.Remove(ball.Id);
+		}
+	}
+
+	public static bool TryGetBall(ulong id, out Ball ball) {
+		return BallsById.TryGetValue(id, out ball);
 	}
 
 	public static void MainLog(string text, bool announcement = false) {

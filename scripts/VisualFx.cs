@@ -40,7 +40,7 @@ internal static class VisualFx {
 		public float Duration;
 		public float Size;
 		public Color Tint;
-		public Node2D Target;
+		public object Target;
 		public bool PulseOnArrive;
 		public bool Started;
 	}
@@ -126,10 +126,13 @@ internal static class VisualFx {
 			if (local < 0f) continue;
 			float t = Mathf.Clamp(local / orb.Duration, 0f, 1f);
 			Vector2 targetPos = orb.LastTargetPos;
-			bool targetAlive = orb.Target is not null && GodotObject.IsInstanceValid(orb.Target) && orb.Target.IsInsideTree()
-				&& (orb.Target is not Ball targetBall || (!targetBall.已死 && targetBall.IsInsideTree()));
+			bool targetAlive = orb.Target switch {
+				Ball targetBall => targetBall.IsAlive,
+				Node2D targetNode => targetNode is not null && GodotObject.IsInstanceValid(targetNode) && targetNode.IsInsideTree(),
+				_ => false
+			};
 			if (targetAlive) {
-				targetPos = orb.Target.GlobalPosition;
+				targetPos = orb.Target is Ball b ? b.Position : ((Node2D)orb.Target).GlobalPosition;
 				orb.LastTargetPos = targetPos;
 			}
 			float eased = t * t;
@@ -144,7 +147,7 @@ internal static class VisualFx {
 				orb.Node.ResetPhysicsInterpolation();
 			}
 			if (t >= 1f) {
-				if (orb.PulseOnArrive && targetAlive && orb.Target is Ball kb && !kb.已死) {
+				if (orb.PulseOnArrive && targetAlive && orb.Target is Ball kb) {
 					kb.PlayGlowPulse();
 				}
 				ReleaseAbsorb(i);
@@ -241,10 +244,19 @@ internal static class VisualFx {
 	}
 
 	/// <summary>战死：让受害者的能量光点从爆散处沿弧线加速汇入对手（若对手存活则触发其受击脉冲）。</summary>
-	private static void AbsorbStream(Vector2 pos, Color color, Color accent, Node2D target) {
-		if (_root is null || target is null || !GodotObject.IsInstanceValid(target)) return;
+	private static void AbsorbStream(Vector2 pos, Color color, Color accent, object target) {
+		if (_root is null || target is null) return;
+		Vector2 targetPos;
+		if (target is Ball tb) {
+			if (!tb.IsAlive) return;
+			targetPos = tb.Position;
+		} else if (target is Node2D tn) {
+			if (!GodotObject.IsInstanceValid(tn)) return;
+			targetPos = tn.GlobalPosition;
+		} else {
+			return;
+		}
 		int count = 24;
-		Vector2 targetPos = target.GlobalPosition;
 		Vector2 dir = targetPos - pos;
 		if (dir.LengthSquared() < 1f) dir = Vector2.Right;
 		dir = dir.Normalized();
@@ -290,7 +302,7 @@ internal static class VisualFx {
 		Burst(pos, color, 16f, 62f, 0.24f, 0.37f);
 	}
 
-	public static void Death(Vector2 pos, Color color, DeathFxStyle style = DeathFxStyle.Normal, Color? secondary = null, Node2D target = null) {
+	public static void Death(Vector2 pos, Color color, DeathFxStyle style = DeathFxStyle.Normal, Color? secondary = null, Ball target = null) {
 		switch (style) {
 			case DeathFxStyle.OldAge: {
 				// 寿终：暖金色柔和光环 + 平面内缓慢向外消散的光尘（俯视图，不使用纵向升腾）。

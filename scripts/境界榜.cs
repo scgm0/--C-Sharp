@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 
 namespace 球武道.scripts;
@@ -10,9 +11,10 @@ public partial class 境界榜 : VBoxContainer {
 	public Ball 榜首 {
 		get {
 			var top = _top[0];
-			return top is not null && GodotObject.IsInstanceValid(top) && !top.已死 && !top.禁忌 ? top : null;
+			return top is not null && top.IsAlive && !top.禁忌 ? top : null;
 		}
 	}
+	private readonly List<Ball> _activeScratch = new(256);
 	private readonly string[] _lastTexts = new string[10];
 	private readonly Color[] _lastColors = new Color[10];
 
@@ -32,7 +34,8 @@ public partial class 境界榜 : VBoxContainer {
 	}
 
 	public void 更新() {
-		var active = GlData.活跃武者;
+		var active = _activeScratch;
+		BallWorld.CopyActiveBallsTo(active);
 		int activeCount = active.Count;
 		if (activeCount == 0) {
 			// 活跃武者清空时清掉旧榜单，否则残留的旧对象会被当作榜首。
@@ -49,7 +52,7 @@ public partial class 境界榜 : VBoxContainer {
 		int count = 0;
 		for (int i = 0; i < activeCount; i++) {
 			var ball = active[i];
-			if (ball is null || ball.已死 || ball.禁忌 || !GodotObject.IsInstanceValid(ball)) continue;
+			if (ball is null || !ball.IsAlive || ball.禁忌) continue;
 			int lo = 0, hi = count;
 			while (lo < hi) {
 				int mid = (lo + hi) >> 1;
@@ -65,7 +68,7 @@ public partial class 境界榜 : VBoxContainer {
 
 		for (int i = 0; i < 10; i++) {
 			var label = _labels[i];
-			if (i >= count || _top[i].已死) {
+			if (i >= count || _top[i] is null || !_top[i].IsAlive) {
 				if (_lastColors[i] != Colors.Black) {
 					label.Modulate = Colors.Black;
 					_lastColors[i] = Colors.Black;
