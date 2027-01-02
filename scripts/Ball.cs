@@ -35,6 +35,10 @@ public sealed class Ball {
 	private const float TipLossBaseY = 54f;
 	private const float TipBadgeGap = 4f;
 	private const int MaxTipsPerDirection = 5;
+	/// <summary>禁忌化形时生命算法结果的倍率。</summary>
+	private const double TabooDescendLifeScale = 1.5;
+	/// <summary>禁忌之球杀敌恢复生命算法结果的倍率。</summary>
+	private const double TabooKillHealScale = 1.5;
 
 	private static int _nextTipDrawOrder;
 	private readonly Queue<TipEntry> _tipUpPool = new(8);
@@ -331,7 +335,8 @@ public sealed class Ball {
 			RealmName = 设定.禁忌境界名;
 			资质 = Mathf.Max(apt * 1.2, 0.1);
 			攻击 = Mathf.Max(dmg * 1.2, 1.0);
-			int hp = Mathf.Max(100, Mathf.CeilToInt(life * 1.2 + 80.0));
+			// 化形生命在当前算法结果（下限 100）基础上再乘以 TabooDescendLifeScale。
+			int hp = Mathf.CeilToInt(Mathf.Max(100, Mathf.CeilToInt(life * 1.2 + 80.0)) * TabooDescendLifeScale);
 			生命上限 = hp;
 			生命 = hp;
 		}
@@ -623,7 +628,9 @@ public sealed class Ball {
 		if (!禁忌) {
 			应用属性(设定.属性名.修为, Mathf.Snapped(x, 0.1));
 		} else {
-			int lifeGain = Mathf.CeilToInt(enemyLifeCap * 0.08 + enemyRealmForReward * 3.0);
+			// 杀敌恢复的生命在当前算法结果基础上再乘以 TabooKillHealScale（溢出转化的生命上限仍按半数计算）。
+			int baseLifeGain = Mathf.CeilToInt(enemyLifeCap * 0.08 + enemyRealmForReward * 3.0);
+			int lifeGain = Mathf.CeilToInt(baseLifeGain * TabooKillHealScale);
 			if (lifeGain > 0) {
 				int missingLife = Mathf.Max(生命上限 - 生命, 0);
 				int healed = Mathf.Min(lifeGain, missingLife);
