@@ -500,8 +500,8 @@ public partial class 决斗场 : Node2D {
 		int cols = Mathf.CeilToInt(n / (float)rows);
 		float spacing = cols > 1 ? Mathf.Min(240f, 1700f / (cols - 1)) : 240f;
 		float startX = CenterX - spacing * (cols - 1) * 0.5f;
-		float[] rowBallY = rows == 1 ? [400f] : rows == 2 ? [260f, 520f] : [220f, 460f, 700f];
-		Vector2 cardSize = new(186f, 112f);
+		float[] rowBallY = rows == 1 ? [370f] : rows == 2 ? [220f, 500f] : [160f, 450f, 740f];
+		Vector2 cardSize = new(186f, 160f);
 		for (int i = 0; i < n; i++) {
 			int row = i / cols;
 			int col = i % cols;
@@ -518,7 +518,7 @@ public partial class 决斗场 : Node2D {
 			card.Name = $"Card{i}";
 			card.Visible = false;
 			card.Modulate = new Color(1f, 1f, 1f, 0f);
-			card.Position = new Vector2(bx - cardSize.X * 0.5f, by + 58f);
+			card.Position = new Vector2(bx - cardSize.X * 0.5f, by + 58f); // 球的下方：球心 + 58（年龄行下方）
 			card.Size = cardSize;
 			_showcaseHost.AddChild(card);
 			_showcaseCards.Add(card);
